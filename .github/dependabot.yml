@@ -21,6 +21,9 @@ updates:
     cooldown:
       default-days: 8
     groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action/*"
       actions-security:
         applies-to: security-updates
         patterns:
