@@ -23,7 +23,7 @@ Constants:
     VALIDATION_PROMPT: Pre-defined prompt for hallucination detection.
 
 Configuration Parameters:
-    - `model` (str): The LLM model to use for analysis (e.g., "gpt-4o-mini")
+    - `model` (str): The LLM model to use for analysis (e.g., "gpt-6.3-astra")
     - `confidence_threshold` (float): Minimum confidence score (0.0 to 1.0) required to
         trigger the guardrail. Defaults to 0.7.
     - `knowledge_source` (str): Vector store ID to use for document validation.
@@ -31,7 +31,7 @@ Configuration Parameters:
 Examples:
 ```python
     >>> config = HallucinationDetectionConfig(
-    ...     model="gpt-4.1-mini",
+    ...     model="gpt-6.3-astra",
     ...     confidence_threshold=0.8,
     ...     knowledge_source="vs_abc123"
     ... )

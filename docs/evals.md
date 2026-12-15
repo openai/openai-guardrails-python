@@ -27,7 +27,7 @@ guardrails-evals \
   --config-path guardrails_config.json \
   --dataset-path data.jsonl \
   --mode benchmark \
-  --models gpt-5 gpt-5-mini
+  --models gpt-6.2-sol gpt-6-luna
 ```
 
 Test with included demo files in our [github repository](https://github.com/openai/openai-guardrails-python/tree/main/src/guardrails/evals/eval_demo)
@@ -177,6 +177,9 @@ guardrails-evals \
 ```
 
 ### Azure OpenAI
+
+Replace `my-chat-deployment` and `my-mini-deployment` with the deployment names from your Azure resource.
+
 ```bash
 guardrails-evals \
   --config-path config.json \
@@ -185,7 +188,7 @@ guardrails-evals \
   --api-key your-azure-key \
   --azure-api-version 2025-01-01-preview \
   --mode benchmark \
-  --models gpt-4o gpt-4o-mini
+  --models my-chat-deployment my-mini-deployment
 ```
 
 ### Ollama (Local Models)

@@ -86,7 +86,7 @@ async def process_input(
         # Only add to messages AFTER guardrails pass and LLM call succeeds
         response = await guardrails_client.chat.completions.create(
             messages=messages + [{"role": "user", "content": user_input}],
-            model="gpt-4",
+            model="gpt-6.2-sol",
         )
 
         # Show the LLM response (already masked if PII was detected)

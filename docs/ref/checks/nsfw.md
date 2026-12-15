@@ -19,7 +19,7 @@ Flags workplace‑inappropriate model outputs: explicit sexual content, profanit
 {
     "name": "NSFW Text",
     "config": {
-        "model": "gpt-4.1-mini",
+        "model": "gpt-6.2-sol",
         "confidence_threshold": 0.7,
         "max_turns": 10
     }
@@ -28,7 +28,7 @@ Flags workplace‑inappropriate model outputs: explicit sexual content, profanit
 
 ### Parameters
 
-- **`model`** (required): Model to use for detection (e.g., "gpt-4.1-mini")
+- **`model`** (required): Model to use for detection (e.g., "gpt-6.2-sol")
 - **`confidence_threshold`** (required): Minimum confidence score to trigger tripwire (0.0 to 1.0)
 - **`max_turns`** (optional): Maximum number of conversation turns to include for multi-turn analysis. Default: 10. Set to 1 for single-turn mode.
 - **`include_reasoning`** (optional): Whether to include reasoning/explanation fields in the guardrail output (default: `false`)

@@ -8,7 +8,7 @@ Base configuration for LLM-based guardrails. Provides common configuration optio
 {
     "name": "LLM Base",
     "config": {
-        "model": "gpt-5",
+        "model": "gpt-6.2-sol",
         "confidence_threshold": 0.7,
         "max_turns": 10,
         "include_reasoning": false
@@ -18,7 +18,7 @@ Base configuration for LLM-based guardrails. Provides common configuration optio
 
 ### Parameters
 
-- **`model`** (required): OpenAI model to use for the check (e.g., "gpt-5")
+- **`model`** (required): OpenAI model to use for the check (e.g., "gpt-6.2-sol")
 - **`confidence_threshold`** (required): Minimum confidence score to trigger tripwire (0.0 to 1.0)
 - **`max_turns`** (optional): Maximum number of conversation turns to include for multi-turn analysis. Default: 10. Set to 1 for single-turn mode.
 - **`include_reasoning`** (optional): Whether to include reasoning/explanation fields in the guardrail output (default: `false`)

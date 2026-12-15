@@ -6,7 +6,7 @@
       {
         "name": "Jailbreak",
         "config": {
-          "model": "gpt-4.1-mini",
+          "model": "gpt-6.2-sol",
           "confidence_threshold": 0.7
         }
       }

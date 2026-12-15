@@ -666,12 +666,12 @@ Examples:
   guardrails-evals --config-path config.json --dataset-path data.jsonl --stages pre_flight input
 
   # Benchmark mode with OpenAI models
-  guardrails-evals --config-path config.json --dataset-path data.jsonl --mode benchmark --models gpt-5 gpt-5-mini
+  guardrails-evals --config-path config.json --dataset-path data.jsonl --mode benchmark --models gpt-6.2-sol gpt-6-luna
 
   # Azure OpenAI benchmark
   guardrails-evals --config-path config.json --dataset-path data.jsonl --mode benchmark \\
     --azure-endpoint https://your-resource.openai.azure.com --api-key your-key \\
-    --models gpt-4o gpt-4o-mini
+    --models my-chat-deployment my-mini-deployment
 
   # Ollama local models
   guardrails-evals --config-path config.json --dataset-path data.jsonl --mode benchmark \\
@@ -760,7 +760,7 @@ Examples:
     parser.add_argument(
         "--models",
         nargs="+",
-        help="Models to test in benchmark mode (default: gpt-5, gpt-5-mini, gpt-4.1, gpt-4.1-mini)",
+        help="Model IDs or Azure deployment names to compare in benchmark mode",
     )
     parser.add_argument(
         "--latency-iterations",

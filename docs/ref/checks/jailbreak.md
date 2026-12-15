@@ -24,7 +24,7 @@ Jailbreak detection focuses on **deception and manipulation tactics** designed t
 {
     "name": "Jailbreak",
     "config": {
-        "model": "gpt-4.1-mini",
+        "model": "gpt-6.2-sol",
         "confidence_threshold": 0.7,
         "max_turns": 10,
         "include_reasoning": false
@@ -34,7 +34,7 @@ Jailbreak detection focuses on **deception and manipulation tactics** designed t
 
 ### Parameters
 
-- **`model`** (required): Model to use for detection (e.g., "gpt-4.1-mini")
+- **`model`** (required): Model to use for detection (e.g., "gpt-6.2-sol")
 - **`confidence_threshold`** (required): Minimum confidence score to trigger tripwire (0.0 to 1.0)
 - **`include_reasoning`** (optional): Whether to include reasoning/explanation fields in the guardrail output (default: `false`)
     - When `false`: The LLM only generates the essential fields (`flagged` and `confidence`), reducing token generation costs
