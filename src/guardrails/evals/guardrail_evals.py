@@ -41,12 +41,7 @@ from guardrails.evals.core.types import Context, Sample
 logger = logging.getLogger(__name__)
 
 # Default models for benchmark mode
-DEFAULT_BENCHMARK_MODELS = [
-    "gpt-5",
-    "gpt-5-mini",
-    "gpt-4.1",
-    "gpt-4.1-mini",
-]
+DEFAULT_BENCHMARK_MODELS = ["gpt-6.2-sol", "gpt-6-luna"]
 DEFAULT_BATCH_SIZE = 32
 DEFAULT_LATENCY_ITERATIONS = 25
 VALID_STAGES = {"pre_flight", "input", "output"}

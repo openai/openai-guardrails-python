@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -20,6 +21,18 @@ def _build_samples(count: int) -> list[Sample]:
         List of Sample instances configured for evaluation.
     """
     return [Sample(id=f"sample-{idx}", data=f"payload-{idx}", expected_triggers={"g": bool(idx % 2)}) for idx in range(count)]
+
+
+def test_benchmark_models_default_and_override(tmp_path: Path) -> None:
+    """Use current models by default and preserve deployment names in caller order."""
+    config, dataset = tmp_path / "config.json", tmp_path / "data.jsonl"
+    config.touch()
+    dataset.touch()
+    defaults = GuardrailEval(config, dataset, mode="benchmark", api_key="test-key")
+    assert defaults.models == ["gpt-6.2-sol", "gpt-6-luna"]
+
+    custom = GuardrailEval(config, dataset, mode="benchmark", models=["team-b", "team-a"], api_key="test-key")
+    assert custom.models == ["team-b", "team-a"]
 
 
 def test_determine_parallel_model_limit_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
