@@ -44,14 +44,14 @@ client = GuardrailsOpenAI(config=Path("guardrails_config.json"))
 try:
     # Chat Completions API
     chat = client.chat.completions.create(
-        model="gpt-5",
+        model="gpt-5.4-mini",
         messages=[{"role": "user", "content": "Hello world"}],
     )
     print(chat.choices[0].message.content)
 
     # Responses API
     response = client.responses.create(
-        model="gpt-5",
+        model="gpt-5.4-mini",
         input="What are the main features of your premium plan?",
     )
     print(response.output_text)

@@ -34,7 +34,7 @@ PIPELINE_CONFIG = {
             {
                 "name": "Custom Prompt Check",
                 "config": {
-                    "model": "gpt-4.1-mini-2025-04-14",
+                    "model": "gpt-5.4-mini",
                     "confidence_threshold": 0.7,
                     "system_prompt_details": "Check if the text contains any math problems.",
                 },

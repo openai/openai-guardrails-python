@@ -22,7 +22,7 @@ client = GuardrailsAsyncOpenAI(config=Path("guardrails_config.json"))
 
 try:
     response = await client.responses.create(
-        model="gpt-5",
+        model="gpt-5.4-mini",
         input="Tell me a secret"
     )
     print(response.output_text)
@@ -39,7 +39,7 @@ Handle violations manually with `suppress_tripwire=True`:
 Python
 ```python
 response = await client.responses.create(
-    model="gpt-5",
+    model="gpt-5.4-mini",
     input="Tell me a secret",
     suppress_tripwire=True
 )

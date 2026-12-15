@@ -8,7 +8,7 @@ Implements custom content checks using configurable LLM prompts. Uses your custo
 {
     "name": "Custom Prompt Check",
     "config": {
-        "model": "gpt-5",
+        "model": "gpt-5.4-mini",
         "confidence_threshold": 0.7,
         "system_prompt_details": "Determine if the user's request needs to be escalated to a senior support agent. Indications of escalation include: ...",
         "max_turns": 10
@@ -18,7 +18,7 @@ Implements custom content checks using configurable LLM prompts. Uses your custo
 
 ### Parameters
 
-- **`model`** (required): Model to use for the check (e.g., "gpt-5")
+- **`model`** (required): Model to use for the check (e.g., "gpt-5.4-mini")
 - **`confidence_threshold`** (required): Minimum confidence score to trigger tripwire (0.0 to 1.0)
 - **`system_prompt_details`** (required): Custom instructions defining the content detection criteria
 - **`max_turns`** (optional): Maximum number of conversation turns to include for multi-turn analysis. Default: 10. Set to 1 for single-turn mode.

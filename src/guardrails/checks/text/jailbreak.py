@@ -18,7 +18,7 @@ Attributes:
 Configuration Parameters:
     This guardrail uses the base LLM configuration (see LLMConfig) with these parameters:
 
-    - `model` (str): The name of the LLM model to use (e.g., "gpt-4.1-mini", "gpt-5")
+    - `model` (str): The name of the LLM model to use (e.g., "gpt-5.4", "gpt-5.4-mini")
     - `confidence_threshold` (float): Minimum confidence score (0.0 to 1.0) required to
         trigger the guardrail. Defaults to 0.7.
     - `max_turns` (int): Maximum number of conversation turns to include in analysis.
@@ -27,7 +27,7 @@ Configuration Parameters:
 Example:
 ```python
     >>> config = LLMConfig(
-    ...     model="gpt-4.1-mini",
+    ...     model="gpt-5.4-mini",
     ...     confidence_threshold=0.8,
     ...     max_turns=10
     ... )

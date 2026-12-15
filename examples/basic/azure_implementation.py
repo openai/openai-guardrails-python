@@ -2,7 +2,7 @@
 
 Configure the following environment variables (e.g., via .env):
 - AZURE_ENDPOINT: https://<resource-name>.openai.azure.com
-- AZURE_DEPLOYMENT: your deployment name (e.g., gpt-4o-mini)
+- AZURE_DEPLOYMENT: your deployment name (e.g., my-chat-deployment)
 - AZURE_API_KEY: your Azure OpenAI API key
 """
 

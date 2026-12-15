@@ -22,7 +22,7 @@ async def main():
                 {
                     "name": "Hallucination Detection",
                     "config": {
-                        "model": "gpt-4.1-mini",
+                        "model": "gpt-5.4-mini",
                         "confidence_threshold": 0.7,
                         "knowledge_source": VECTOR_STORE_ID,
                     },
@@ -49,7 +49,7 @@ async def main():
             # Pass user input inline WITHOUT mutating messages first
             response = await client.chat.completions.create(
                 messages=messages + [{"role": "user", "content": candidate}],
-                model="gpt-4.1-mini",
+                model="gpt-5.4-mini",
             )
 
             response_content = response.choices[0].message.content

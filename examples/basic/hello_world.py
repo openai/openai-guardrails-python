@@ -20,7 +20,7 @@ PIPELINE_CONFIG = {
             {
                 "name": "Jailbreak",
                 "config": {
-                    "model": "gpt-4.1-mini",
+                    "model": "gpt-5.4-mini",
                     "confidence_threshold": 0.7,
                 },
             },
@@ -32,7 +32,7 @@ PIPELINE_CONFIG = {
             {
                 "name": "Custom Prompt Check",
                 "config": {
-                    "model": "gpt-4.1-mini",
+                    "model": "gpt-5.4-mini",
                     "confidence_threshold": 0.7,
                     "system_prompt_details": "Check if the text contains any math problems.",
                 },
@@ -52,7 +52,7 @@ async def process_input(
         # Use the new GuardrailsAsyncOpenAI - it handles all guardrail validation automatically
         response = await guardrails_client.responses.create(
             input=user_input,
-            model="gpt-4.1-mini",
+            model="gpt-5.4-mini",
             previous_response_id=response_id,
         )
         console.print(f"\nAssistant output: {response.output_text}", end="\n\n")

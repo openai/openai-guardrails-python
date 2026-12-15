@@ -22,7 +22,7 @@ async def process_input(
         # Only add to messages AFTER guardrails pass and LLM call succeeds
         response = await guardrails_client.chat.completions.create(
             messages=messages + [{"role": "user", "content": user_input}],
-            model="gpt-4.1-mini",
+            model="gpt-5.4-mini",
         )
 
         response_content = response.choices[0].message.content
