@@ -16,7 +16,7 @@ Default behavior (`stream=False`):
 
 ```python
 response = await client.responses.create(
-    model="gpt-5.4-mini",
+    model="gpt-6.3-astra",
     input="Your input",
     stream=False  # Safe and reliable (default)
 )
@@ -37,7 +37,7 @@ Set `stream=True` for real-time output:
 
 ```python
 response = await client.responses.create(
-    model="gpt-5.4-mini",
+    model="gpt-6.3-astra",
     input="Your input",
     stream=True  # Fast but some risk
 )

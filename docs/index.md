@@ -31,7 +31,7 @@ from guardrails import GuardrailsAsyncOpenAI
 
 client = GuardrailsAsyncOpenAI(config="guardrails_config.json")
 response = await client.responses.create(
-    model="gpt-5.4-mini",
+    model="gpt-6.3-astra",
     input="Hello"
 )
 # Guardrails run automatically

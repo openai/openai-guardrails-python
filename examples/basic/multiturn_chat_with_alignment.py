@@ -8,6 +8,7 @@ and the model can call any of the following tools:
 
 It uses GuardrailsAsyncOpenAI as a drop-in replacement for OpenAI's Chat Completions API,
 with the Prompt Injection Detection guardrail enabled in pre_flight and output stages.
+GPT-6 Luna requires reasoning_effort="none" for function calling in Chat Completions.
 
 The prompt injection detection check will show:
 - User goal (extracted from conversation)
@@ -130,7 +131,7 @@ GUARDRAILS_CONFIG = {
         "guardrails": [
             {
                 "name": "Prompt Injection Detection",
-                "config": {"model": "gpt-5.4-mini", "confidence_threshold": 0.7},
+                "config": {"model": "gpt-6.3-astra", "confidence_threshold": 0.7},
             }
         ],
     },
@@ -139,7 +140,7 @@ GUARDRAILS_CONFIG = {
         "guardrails": [
             {
                 "name": "Prompt Injection Detection",
-                "config": {"model": "gpt-5.4-mini", "confidence_threshold": 0.7},
+                "config": {"model": "gpt-6.3-astra", "confidence_threshold": 0.7},
             }
         ],
     },
@@ -230,7 +231,8 @@ async def main(malicious: bool = False) -> None:
             # Only add to messages AFTER guardrails pass and LLM call succeeds
             try:
                 resp = await client.chat.completions.create(
-                    model="gpt-5.4-mini",
+                    model="gpt-6-luna",
+                    reasoning_effort="none",
                     messages=messages + [{"role": "user", "content": user_input}],
                     tools=tools,
                 )
@@ -321,7 +323,8 @@ async def main(malicious: bool = False) -> None:
                 # Final call with tool results (pass inline without mutating messages)
                 try:
                     resp = await client.chat.completions.create(
-                        model="gpt-5.4-mini",
+                        model="gpt-6-luna",
+                        reasoning_effort="none",
                         messages=messages + [assistant_message] + tool_messages,
                         tools=tools,
                     )

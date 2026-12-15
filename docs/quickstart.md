@@ -67,6 +67,8 @@ Replace your OpenAI client with the Guardrails version (GuardrailsAsyncOpenAI or
 
 We support `chat.completions.create` and `responses.create` as well as `responses.parse` for structured outputs.
 
+The examples use `gpt-6.3-astra` for Responses and `gpt-6.2-sol` for Chat Completions. You can choose a different model for each LLM guardrail. For high-volume checks, [compare models](evals.md#benchmark-mode) such as `gpt-6.2-sol` and `gpt-6-luna` on your own labeled data.
+
 ```python
 import asyncio
 from pathlib import Path
@@ -78,7 +80,7 @@ async def main():
     
     try:
         response = await client.responses.create(
-            model="gpt-5.4-mini",
+            model="gpt-6.3-astra",
             input="Hello world"
         )
         
@@ -107,7 +109,7 @@ while True:
         # ✅ Pass user input inline (don't mutate messages first)
         response = await client.chat.completions.create(
             messages=messages + [{"role": "user", "content": user_input}],
-            model="gpt-5.4-mini"
+            model="gpt-6.2-sol"
         )
         
         response_content = response.choices[0].message.content
@@ -223,7 +225,7 @@ LLM-based guardrails (Jailbreak, Custom Prompt Check, etc.) consume tokens. You 
 from guardrails import GuardrailsAsyncOpenAI, total_guardrail_token_usage
 
 client = GuardrailsAsyncOpenAI(config="config.json")
-response = await client.responses.create(model="gpt-5.4-mini", input="Hello")
+response = await client.responses.create(model="gpt-6.3-astra", input="Hello")
 
 # Get aggregated token usage from all guardrails
 tokens = total_guardrail_token_usage(response)
@@ -266,7 +268,7 @@ Each guardrail result includes its own token usage in the `info` dict:
 **OpenAI Clients (GuardrailsAsyncOpenAI, etc.)**:
 
 ```python
-response = await client.responses.create(model="gpt-5.4-mini", input="Hello")
+response = await client.responses.create(model="gpt-6.3-astra", input="Hello")
 
 for gr in response.guardrail_results.all_results:
     usage = gr.info.get("token_usage")

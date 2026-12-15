@@ -18,7 +18,7 @@ Configuration Parameters:
 Examples:
 ```python
     >>> config = LLMConfig(
-    ...     model="gpt-5.4-mini",
+    ...     model="gpt-6.3-astra",
     ...     confidence_threshold=0.7,
     ...     max_turns=10
     ... )

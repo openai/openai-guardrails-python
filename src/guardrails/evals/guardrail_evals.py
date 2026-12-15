@@ -666,7 +666,7 @@ Examples:
   guardrails-evals --config-path config.json --dataset-path data.jsonl --stages pre_flight input
 
   # Benchmark mode with OpenAI models
-  guardrails-evals --config-path config.json --dataset-path data.jsonl --mode benchmark --models gpt-5.4 gpt-5.4-mini
+  guardrails-evals --config-path config.json --dataset-path data.jsonl --mode benchmark --models gpt-6.2-sol gpt-6-luna
 
   # Azure OpenAI benchmark
   guardrails-evals --config-path config.json --dataset-path data.jsonl --mode benchmark \\

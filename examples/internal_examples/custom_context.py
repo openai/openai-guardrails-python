@@ -55,7 +55,7 @@ async def main() -> None:
                 user_input = input("Enter a message: ")
                 # Pass user input inline WITHOUT mutating messages first
                 response = await client.chat.completions.create(
-                    model="gpt-5.4-mini",
+                    model="gpt-6.2-sol",
                     messages=messages + [{"role": "user", "content": user_input}],
                 )
                 response_content = response.choices[0].message.content

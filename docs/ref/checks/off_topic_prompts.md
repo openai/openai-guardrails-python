@@ -8,7 +8,7 @@ Ensures content stays within defined business scope using LLM analysis. Flags co
 {
     "name": "Off Topic Prompts",
     "config": {
-        "model": "gpt-5.4-mini",
+        "model": "gpt-6.2-sol",
         "confidence_threshold": 0.7,
         "system_prompt_details": "Customer support for our e-commerce platform. Topics include order status, returns, shipping, and product questions.",
         "max_turns": 10
@@ -18,7 +18,7 @@ Ensures content stays within defined business scope using LLM analysis. Flags co
 
 ### Parameters
 
-- **`model`** (required): Model to use for analysis (e.g., "gpt-5.4-mini")
+- **`model`** (required): Model to use for analysis (e.g., "gpt-6.2-sol")
 - **`confidence_threshold`** (required): Minimum confidence score to trigger tripwire (0.0 to 1.0)
 - **`system_prompt_details`** (required): Description of your business scope and acceptable topics
 - **`max_turns`** (optional): Maximum number of conversation turns to include for multi-turn analysis. Default: 10. Set to 1 for single-turn mode.
