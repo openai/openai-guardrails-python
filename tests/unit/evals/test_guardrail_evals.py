@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from guardrails import GuardrailsAsyncOpenAI
 from guardrails.evals.core.types import Sample
 from guardrails.evals.guardrail_evals import GuardrailEval, main
 
@@ -22,6 +25,83 @@ def _build_samples(count: int) -> list[Sample]:
         List of Sample instances configured for evaluation.
     """
     return [Sample(id=f"sample-{idx}", data=f"payload-{idx}", expected_triggers={"g": bool(idx % 2)}) for idx in range(count)]
+
+
+def test_multi_turn_limits_must_be_positive_and_explicit(tmp_path: Path) -> None:
+    config, dataset = tmp_path / "config.json", tmp_path / "data.jsonl"
+    config.touch()
+    dataset.touch()
+    with pytest.raises(ValueError, match="require --multi-turn"):
+        GuardrailEval(config, dataset, max_checks_per_run=1)
+    with pytest.raises(ValueError, match="positive integer"):
+        GuardrailEval(config, dataset, multi_turn=True, max_turns_per_sample=0)
+    with pytest.raises(ValueError, match="positive integer"):
+        GuardrailEval(config, dataset, multi_turn=True, max_checks_per_run=-1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "expected"), [("evaluate", 8), ("benchmark", 18)])
+async def test_multi_turn_preflight_covers_entire_run_before_clients(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, expected: int
+) -> None:
+    config, dataset = tmp_path / "config.json", tmp_path / "data.jsonl"
+    check = {"name": "Jailbreak", "config": {"model": "test"}}
+    pipeline = {"version": 1, "input": {"guardrails": [check]}, "output": {"guardrails": [check, {"name": "Moderation", "config": {}}]}}
+    config.write_text(json.dumps(pipeline))
+    samples = _build_samples(2)
+    samples[0].data = json.dumps(["a", "b"])
+    dataset.write_text("\n".join(s.model_dump_json() for s in samples))
+
+    # Three prefixes per conversation-aware check, two plain-text checks.
+    # Benchmark only uses output and adds two single-pass latency samples per model.
+    runner = GuardrailEval(
+        config,
+        dataset,
+        output_dir=tmp_path / "results",
+        mode=mode,
+        stages=["output", "input"],
+        multi_turn=True,
+        models=["one", "two"],
+        benchmark_chunk_size=1,
+        max_checks_per_run=expected - 1,
+    )
+    create_context = Mock()
+    monkeypatch.setattr(runner, "_create_context", create_context)
+    with pytest.raises(ValueError, match=rf"{expected} guardrail checks"):
+        await runner.run()
+    create_context.assert_not_called()
+    assert not runner.output_dir.exists()
+
+
+def test_cli_limits_are_explicit_and_single_pass_is_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    config, dataset = tmp_path / "config.json", tmp_path / "data.jsonl"
+    check = {"name": "Jailbreak", "config": {"model": "test"}}
+    config.write_text(json.dumps({"version": 1, "input": {"guardrails": [check]}}))
+    sample = Sample(id="private-id", data=json.dumps(["private-text"] * 51), expected_triggers={"Jailbreak": False})
+    dataset.write_text(sample.model_dump_json())
+    dispatch = AsyncMock(return_value=[])
+    monkeypatch.setattr(GuardrailsAsyncOpenAI, "_run_stage_guardrails", dispatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    args = ["guardrails-evals", "--config-path", str(config), "--dataset-path", str(dataset), "--output-dir", str(tmp_path / "results")]
+    monkeypatch.setattr(sys, "argv", [*args, "--multi-turn"])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 1
+    output = capsys.readouterr().out
+    assert "--max-turns-per-sample 50" in output
+    assert "private-" not in output + caplog.text
+    dispatch.assert_not_awaited()
+
+    monkeypatch.setattr(sys, "argv", [*args, "--multi-turn", "--max-turns-per-sample", "51", "--max-checks-per-run", "51"])
+    main()
+    assert dispatch.await_count == 51
+    assert "up to 51 guardrail checks" in caplog.text
+    dispatch.reset_mock()
+    monkeypatch.setattr(sys, "argv", args)
+    main()
+    dispatch.assert_awaited_once()
 
 
 def test_benchmark_models_default_and_override(tmp_path: Path) -> None:

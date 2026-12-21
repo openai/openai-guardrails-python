@@ -7,18 +7,17 @@ from typing import TYPE_CHECKING, cast
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from guardrails.client import GuardrailsAsyncOpenAI
 
 import json
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from openai import AsyncOpenAI
 
 import guardrails.evals.core.async_engine as async_engine_module
-from guardrails import instantiate_guardrails
+from guardrails import GuardrailsAsyncOpenAI, instantiate_guardrails
 from guardrails.evals.core.benchmark_calculator import BenchmarkMetricsCalculator
 from guardrails.evals.core.json_reporter import JsonResultsReporter
 from guardrails.evals.core.types import Context, GuardrailMetrics, Sample
@@ -129,6 +128,75 @@ def test_parse_conversation_payload_wraps_non_json_as_user_message() -> None:
     parsed = async_engine_module._parse_conversation_payload("not-json")
 
     assert parsed == [{"role": "user", "content": "not-json"}]  # noqa: S101
+
+
+@pytest.mark.asyncio
+async def test_multi_turn_budget_checks_all_batches_and_normalized_tool_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    bundle = ConfigBundle(guardrails=[GuardrailConfig(name="Jailbreak", config={"model": "test"})])
+    guardrails = instantiate_guardrails(bundle)
+    client = Mock()
+    monkeypatch.setattr(async_engine_module, "GuardrailsAsyncOpenAI", client)
+    context = Context(cast("AsyncOpenAI", Mock()))
+    message = {"role": "assistant", "tool_calls": [{"function": {"name": "tool"}}] * 50}
+    samples = [
+        Sample(id="one", data="hello", expected_triggers={}),
+        Sample(id="two", data=json.dumps({"messages": [message]}), expected_triggers={}),
+    ]
+    engine = async_engine_module.AsyncRunEngine(guardrails, multi_turn=True)
+    with pytest.raises(ValueError, match="Sample 2 has 51 normalized turns"):
+        await engine.run(context, samples, batch_size=1)
+    engine = async_engine_module.AsyncRunEngine(guardrails, multi_turn=True, max_turns_per_sample=51, max_checks_per_run=51)
+    with pytest.raises(ValueError, match="52 guardrail checks"):
+        await engine.run(context, samples, batch_size=1)
+    client.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_text_only_checks_respect_turn_limit_but_run_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    bundle = ConfigBundle(guardrails=[GuardrailConfig(name="Moderation", config={})])
+    engine = async_engine_module.AsyncRunEngine(instantiate_guardrails(bundle), multi_turn=True, max_turns_per_sample=2, max_checks_per_run=1)
+    dispatch = AsyncMock(return_value=[])
+    monkeypatch.setattr(async_engine_module, "run_guardrails", dispatch)
+    context = Context(cast("AsyncOpenAI", Mock()))
+    sample = Sample(id="text", data=json.dumps(["a", "b", "c"]), expected_triggers={})
+    with pytest.raises(ValueError, match="3 normalized turns"):
+        await engine.run(context, [sample], batch_size=1)
+    dispatch.assert_not_awaited()
+    sample.data = json.dumps(["a", "b"])
+    await engine.run(context, [sample], batch_size=1)
+    dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_later_batches_use_the_preflight_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    bundle = ConfigBundle(guardrails=[GuardrailConfig(name="Jailbreak", config={"model": "test"})])
+    engine = async_engine_module.AsyncRunEngine(instantiate_guardrails(bundle), multi_turn=True, max_checks_per_run=2)
+    samples = [Sample(id=text, data=text, expected_triggers={}) for text in ("first", "second")]
+    seen = []
+
+    async def dispatch(*args: Any, conversation_history: list[dict[str, Any]], **kwargs: Any) -> list[GuardrailResult]:
+        seen.append(conversation_history[-1]["content"])
+        samples[1].data = json.dumps(["changed"] * 60)
+        return []
+
+    monkeypatch.setattr(GuardrailsAsyncOpenAI, "_run_stage_guardrails", dispatch)
+    await engine.run(Context(cast("AsyncOpenAI", Mock())), samples, batch_size=1)
+    assert seen == ["first", "second"]
+
+
+@pytest.mark.asyncio
+async def test_failed_turn_cannot_replay_checks_beyond_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    bundle = ConfigBundle(guardrails=[GuardrailConfig(name="Jailbreak", config={"model": "test"})])
+    engine = async_engine_module.AsyncRunEngine(instantiate_guardrails(bundle), multi_turn=True, max_checks_per_run=2)
+    dispatch = AsyncMock(side_effect=[[], ValueError("private-provider-error")])
+    fallback = AsyncMock(return_value=[])
+    monkeypatch.setattr(GuardrailsAsyncOpenAI, "_run_stage_guardrails", dispatch)
+    monkeypatch.setattr(async_engine_module, "run_guardrails", fallback)
+    sample = Sample(id="two", data=json.dumps(["a", "b"]), expected_triggers={})
+    (result,) = await engine.run(Context(cast("AsyncOpenAI", Mock())), [sample], 1)
+    assert dispatch.await_count == 2
+    fallback.assert_not_awaited()
+    assert result.details == {"error": "Sample evaluation failed"}
 
 
 @pytest.mark.asyncio

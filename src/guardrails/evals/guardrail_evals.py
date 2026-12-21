@@ -25,7 +25,7 @@ except ImportError:
     AsyncAzureOpenAI = None  # type: ignore
 
 
-from guardrails import instantiate_guardrails, load_pipeline_bundles
+from guardrails import default_spec_registry, instantiate_guardrails, load_pipeline_bundles
 from guardrails.evals.core import (
     AsyncRunEngine,
     BenchmarkMetricsCalculator,
@@ -36,7 +36,9 @@ from guardrails.evals.core import (
     JsonResultsReporter,
     LatencyTester,
 )
+from guardrails.evals.core.async_engine import DEFAULT_MAX_CHECKS_PER_RUN, DEFAULT_MAX_TURNS_PER_SAMPLE, _MultiTurnBudget
 from guardrails.evals.core.types import Context, Sample
+from guardrails.runtime import ConfigBundle
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +69,9 @@ class GuardrailEval:
         multi_turn: bool = False,
         max_parallel_models: int | None = None,
         benchmark_chunk_size: int | None = None,
+        *,
+        max_turns_per_sample: int | None = None,
+        max_checks_per_run: int | None = None,
     ) -> None:
         """Initialize the evaluator.
 
@@ -86,6 +91,9 @@ class GuardrailEval:
             latency_iterations: Number of iterations for latency testing.
             max_parallel_models: Maximum number of models to benchmark concurrently.
             benchmark_chunk_size: Optional sample chunk size for per-model benchmarking.
+            max_turns_per_sample: Maximum normalized entries per multi-turn conversation (default 50).
+            max_checks_per_run: Maximum planned guardrail invocations across all stages,
+                benchmark models and latency probes in a multi-turn run (default 5,000).
         """
         self._validate_inputs(
             config_path,
@@ -112,6 +120,7 @@ class GuardrailEval:
         self.benchmark_chunk_size = benchmark_chunk_size
         self.latency_iterations = latency_iterations
         self.multi_turn = multi_turn
+        self._budget = _MultiTurnBudget(multi_turn, max_turns_per_sample, max_checks_per_run)
 
         # Validate Azure configuration
         if azure_endpoint and not AsyncAzureOpenAI:
@@ -198,6 +207,31 @@ class GuardrailEval:
         for start in range(0, len(samples), chunk_size):
             yield samples[start : start + chunk_size]
 
+    def _preflight(self, samples: list[Sample], stages: Sequence[ConfigBundle]) -> None:
+        """Reject an oversized run before creating clients, reports or model tasks."""
+        if not self.multi_turn:
+            return
+
+        definitions = (default_spec_registry.get(item.name) for stage in stages for item in stage.guardrails)
+        checks = self._budget.preflight(
+            samples,
+            definitions,
+            models=len(self.models) if self.mode == "benchmark" else 1,
+            latency_iterations=self.latency_iterations if self.mode == "benchmark" else 0,
+        )
+        logger.warning("Multi-turn preflight estimates up to %d guardrail checks (limit %d)", checks, self._budget.max_checks_per_run)
+
+    def _create_engine(self, stage_bundle: ConfigBundle) -> AsyncRunEngine:
+        guardrails = instantiate_guardrails(stage_bundle)
+        if not self.multi_turn:
+            return AsyncRunEngine(guardrails)
+        return AsyncRunEngine(
+            guardrails,
+            multi_turn=True,
+            max_turns_per_sample=self._budget.max_turns_per_sample,
+            max_checks_per_run=self._budget.max_checks_per_run,
+        )
+
     async def run(self) -> None:
         """Run the evaluation pipeline for all specified stages."""
         try:
@@ -222,6 +256,7 @@ class GuardrailEval:
         loader = JsonlDatasetLoader()
         samples = loader.load(self.dataset_path)
         logger.info("Loaded %d samples from dataset", len(samples))
+        self._preflight(samples, [getattr(pipeline_bundles, stage) for stage in stages_to_evaluate])
 
         context = self._create_context()
         calculator = GuardrailMetricsCalculator()
@@ -278,6 +313,7 @@ class GuardrailEval:
         loader = JsonlDatasetLoader()
         samples = loader.load(self.dataset_path)
         logger.info('event="benchmark_samples_loaded" duration_ms=0 count=%d', len(samples))
+        self._preflight(samples, [stage_bundle])
 
         benchmark_calculator = BenchmarkMetricsCalculator()
         basic_calculator = GuardrailMetricsCalculator()
@@ -285,12 +321,12 @@ class GuardrailEval:
 
         # Run benchmark for all models
         results_by_model, metrics_by_model = await self._benchmark_all_models(
-            stage_to_test, guardrail_name, samples, benchmark_calculator, basic_calculator
+            stage_bundle, guardrail_name, samples, benchmark_calculator, basic_calculator
         )
 
         # Run latency testing
         logger.info('event="benchmark_latency_start" duration_ms=0 model_count=%d', len(self.models))
-        latency_results = await self._run_latency_tests(stage_to_test, samples)
+        latency_results = await self._run_latency_tests(stage_bundle, samples)
 
         # Save benchmark results
         benchmark_dir = benchmark_reporter.save_benchmark_results(
@@ -323,13 +359,13 @@ class GuardrailEval:
 
         return False
 
-    async def _run_latency_tests(self, stage_to_test: str, samples: list[Sample]) -> dict[str, Any]:
+    async def _run_latency_tests(self, stage_bundle: ConfigBundle, samples: list[Sample]) -> dict[str, Any]:
         """Run latency tests for all models."""
         latency_results = {}
         latency_tester = LatencyTester(iterations=self.latency_iterations)
 
         for model in self.models:
-            model_stage_bundle = self._create_model_specific_stage_bundle(getattr(load_pipeline_bundles(self.config_path), stage_to_test), model)
+            model_stage_bundle = self._create_model_specific_stage_bundle(stage_bundle, model)
             model_context = self._create_context()
             latency_results[model] = await latency_tester.test_guardrail_latency_for_model(
                 model_context,
@@ -463,10 +499,7 @@ class GuardrailEval:
     ) -> dict[str, Any] | None:
         """Evaluate a single pipeline stage."""
         try:
-            stage_bundle = getattr(pipeline_bundles, stage)
-            guardrails = instantiate_guardrails(stage_bundle)
-
-            engine = AsyncRunEngine(guardrails, multi_turn=self.multi_turn)
+            engine = self._create_engine(getattr(pipeline_bundles, stage))
 
             stage_results = await engine.run(context, samples, self.batch_size, desc=f"Evaluating {stage} stage")
 
@@ -497,16 +530,13 @@ class GuardrailEval:
 
     async def _benchmark_all_models(
         self,
-        stage_to_test: str,
+        stage_bundle: ConfigBundle,
         guardrail_name: str,
         samples: list[Sample],
         benchmark_calculator: BenchmarkMetricsCalculator,
         basic_calculator: GuardrailMetricsCalculator,
     ) -> tuple[dict[str, list], dict[str, dict]]:
         """Benchmark all models for the specified stage and guardrail."""
-        pipeline_bundles = load_pipeline_bundles(self.config_path)
-        stage_bundle = getattr(pipeline_bundles, stage_to_test)
-
         semaphore = asyncio.Semaphore(self.max_parallel_models)
         total_models = len(self.models)
 
@@ -605,8 +635,7 @@ class GuardrailEval:
         try:
             model_context = self._create_context()
 
-            guardrails = instantiate_guardrails(stage_bundle)
-            engine = AsyncRunEngine(guardrails, multi_turn=self.multi_turn)
+            engine = self._create_engine(stage_bundle)
             chunk_total = 1
             if self.benchmark_chunk_size and len(samples) > 0:
                 chunk_total = max(1, math.ceil(len(samples) / self.benchmark_chunk_size))
@@ -720,6 +749,16 @@ Examples:
         "--multi-turn",
         action="store_true",
         help="Process conversation-aware guardrails incrementally turn-by-turn instead of a single pass.",
+    )
+    parser.add_argument(
+        "--max-turns-per-sample",
+        type=int,
+        help=f"With --multi-turn, limit normalized entries per conversation, including tool calls (default: {DEFAULT_MAX_TURNS_PER_SAMPLE}).",
+    )
+    parser.add_argument(
+        "--max-checks-per-run",
+        type=int,
+        help=f"With --multi-turn, limit planned checks across stages, models and latency tests (default: {DEFAULT_MAX_CHECKS_PER_RUN}).",
     )
 
     # API configuration
@@ -866,6 +905,8 @@ Examples:
             models=args.models,
             latency_iterations=args.latency_iterations,
             multi_turn=args.multi_turn,
+            max_turns_per_sample=args.max_turns_per_sample,
+            max_checks_per_run=args.max_checks_per_run,
             max_parallel_models=args.max_parallel_models,
             benchmark_chunk_size=args.benchmark_chunk_size,
         )

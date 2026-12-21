@@ -83,8 +83,19 @@ guardrails-evals \
 | `--stages` | ❌ | Specific stages to evaluate |
 | `--models` | ❌ | Models for benchmark mode |
 | `--batch-size` | ❌ | Parallel processing batch size (default: 32) |
-| `--latency-iterations` | ❌ | Latency test samples (default: 50) |
+| `--latency-iterations` | ❌ | Latency test samples per benchmark model (default 25) |
+| `--multi-turn` | ❌ | Evaluate conversation-aware guardrails after each normalized entry |
+| `--max-turns-per-sample` | ❌ | Maximum normalized entries per conversation with `--multi-turn` (default 50) |
+| `--max-checks-per-run` | ❌ | Maximum planned guardrail checks with `--multi-turn` (default 5,000) |
 | `--output-dir` | ❌ | Results directory (default: `results/`) |
+
+### Multi-turn limits
+
+Before starting a multi-turn run, the evaluator estimates the number of guardrail checks assuming no early stops. It rejects the whole run if either limit is exceeded. Each message and each inline tool call can add a turn. Conversation-aware guardrails run once per turn. Other guardrails run once per sample.
+
+The estimate includes all selected stages. Benchmarks repeat the selected stage for each model and add one single pass per latency sample per model. Batches and chunks share the run limit. For example, 100 conversations of 10 turns each, one conversation-aware guardrail and two models with 25 latency samples each require up to 2,050 checks.
+
+For larger trusted datasets, set a higher positive integer limit or split the dataset. The Python constructors `GuardrailEval` and `AsyncRunEngine` accept `max_turns_per_sample` and `max_checks_per_run` with `multi_turn=True`. A standalone engine applies the limits to each `run()`. Allow separately for model token costs, provider retries and multiple requests made inside a check.
 
 ## Output Structure
 
