@@ -5,18 +5,25 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
-    from openai import AsyncOpenAI
+    from pathlib import Path
 
     from guardrails.client import GuardrailsAsyncOpenAI
 
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from openai import AsyncOpenAI
 
 import guardrails.evals.core.async_engine as async_engine_module
-from guardrails.evals.core.types import Context, Sample
+from guardrails import instantiate_guardrails
+from guardrails.evals.core.benchmark_calculator import BenchmarkMetricsCalculator
+from guardrails.evals.core.json_reporter import JsonResultsReporter
+from guardrails.evals.core.types import Context, GuardrailMetrics, Sample
+from guardrails.evals.core.visualizer import BenchmarkVisualizer
+from guardrails.runtime import ConfigBundle, GuardrailConfig
 from guardrails.types import GuardrailResult
 
 
@@ -229,3 +236,68 @@ async def test_mixed_conversation_and_non_conversation_guardrails() -> None:
         # Restore original implementations
         async_engine_module.__dict__["GuardrailsAsyncOpenAI"] = original_client
         async_engine_module.__dict__["run_guardrails"] = original_run_guardrails
+
+
+@pytest.mark.asyncio
+async def test_failed_evaluations_keep_private_payloads_out_of_logs_and_reports(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def fail_check(*, data: str, **kwargs: Any) -> list[GuardrailResult]:
+        if data == "raise":
+            raise ValueError("private-exception")
+        return [
+            GuardrailResult(
+                tripwire_triggered=False,
+                execution_failed=True,
+                original_exception=ValueError("private-error"),
+                info={"guardrail_name": "check", "error": "private-output", "confidence": 0.25, "info": {"text": data}},
+            )
+        ]
+
+    monkeypatch.setattr(async_engine_module, "run_guardrails", fail_check)
+    engine = async_engine_module.AsyncRunEngine([SimpleNamespace(definition=SimpleNamespace(name="check", metadata=None))])
+    context = Context(guardrail_llm=cast("AsyncOpenAI", SimpleNamespace()))
+    sample_id = "id\nFORGED\r\x1b[31m" + "z" * 200
+    samples = [Sample(id=sample_id, data="raise", expected_triggers={}), Sample(id="two", data="private-input", expected_triggers={})]
+    results = await engine.run(context, samples, batch_size=2)
+    assert results[0].id == sample_id
+    assert results[1].details["check"]["confidence"] == 0.25
+    BenchmarkMetricsCalculator()._extract_labels_and_scores(results, "check")
+    BenchmarkVisualizer(tmp_path)._extract_roc_data(results, "check")
+
+    metrics = GuardrailMetrics(
+        true_positives=0, false_positives=0, true_negatives=0, false_negatives=0, total_samples=2, precision=0, recall=0, f1_score=0
+    )
+    JsonResultsReporter().save(results, {"check": metrics}, tmp_path)
+    report = next(tmp_path.glob("*/eval_results.jsonl")).read_text()
+    assert len(report.splitlines()) == 2
+    assert json.loads(report.splitlines()[0])["id"] == sample_id
+    assert "private-" not in report + caplog.text
+    assert "FORGED" in caplog.text
+    assert "\nFORGED" not in caplog.text
+    assert "\x1b" not in caplog.text
+    assert "z" * 81 not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_provider_errors_are_redacted_before_logging_and_keep_filter_flags(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    bundle = ConfigBundle(guardrails=[GuardrailConfig(name="Moderation", config={}), GuardrailConfig(name="Jailbreak", config={"model": "gpt-test"})])
+    engine = async_engine_module.AsyncRunEngine(instantiate_guardrails(bundle))
+    sample = Sample(id="a", data="private-input", expected_triggers={"Moderation": False, "Jailbreak": False})
+    client = AsyncOpenAI(api_key="test")
+    moderate = AsyncMock(side_effect=ValueError("private-moderation"))
+    classify = AsyncMock(side_effect=RuntimeError("content_filter private-chat"))
+    monkeypatch.setattr(client, "moderations", SimpleNamespace(create=moderate))
+    monkeypatch.setattr(client, "chat", SimpleNamespace(completions=SimpleNamespace(create=classify)))
+    (result,) = await engine.run(Context(client), [sample], 1)
+
+    moderate.assert_awaited_once()
+    classify.assert_awaited_once()
+    assert "private-" not in caplog.text + result.model_dump_json()
+    assert "error" in result.details["Moderation"]
+    assert result.triggered["Jailbreak"] is False
+    assert result.details["Jailbreak"]["flagged"] is True
+    assert result.details["Jailbreak"]["info"]["third_party_filter"] is True
+    assert result.details["Jailbreak"]["confidence"] == 1.0

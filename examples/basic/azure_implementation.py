@@ -84,11 +84,8 @@ async def process_input(
         messages.append({"role": "user", "content": user_input})
         messages.append({"role": "assistant", "content": response_text})
 
-    except GuardrailTripwireTriggered as e:
-        # Extract information from the triggered guardrail
-        triggered_result = e.guardrail_result
+    except GuardrailTripwireTriggered:
         print("   Input blocked. Please try a different message.")
-        print(f"   Full result: {triggered_result}")
         # Guardrail blocked - user message NOT added to history
         raise
     except BadRequestError as e:
@@ -96,11 +93,10 @@ async def process_input(
         # Will be triggered not when the guardrail is tripped, but when the LLM is filtered by Azure.
         if "content_filter" in str(e):
             print("\n🚨 Third party content filter triggered during LLM call.")
-            print(f"   Error: {e}")
             raise
         else:
             # Re-raise other BadRequestError types
-            print(f"   API Error: {e}")
+            print("Azure rejected the request.")
             raise
 
 

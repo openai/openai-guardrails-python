@@ -14,15 +14,12 @@ Exceptions:
     UserError: Raised when invalid schema configurations are encountered.
 """
 
-import logging
 from typing import Any, Literal, TypeGuard, TypeVar
 
 from openai import NOT_GIVEN
 from pydantic import TypeAdapter, ValidationError
 
 from guardrails.exceptions import ModelBehaviorError, UserError
-
-logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
@@ -55,11 +52,10 @@ def validate_json(json_str: str, type_adapter: TypeAdapter[T], partial: bool) ->
             experimental_allow_partial=partial_setting,
         )
         return validated
-    except ValidationError as e:
-        logger.debug("JSON validation failed", exc_info=e)
-        raise ModelBehaviorError(
-            f"Invalid JSON when parsing {json_str} for {type_adapter}; {e}",
-        ) from e
+    except ValidationError:
+        # Raise outside the handler so the original payload is absent from __context__.
+        pass
+    raise ModelBehaviorError("Invalid JSON or unexpected model output schema")
 
 
 def ensure_strict_json_schema(

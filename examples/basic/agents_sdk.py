@@ -79,12 +79,10 @@ async def main() -> None:
             except InputGuardrailTripwireTriggered as exc:
                 print("🛑 Input guardrail triggered!")
                 print(exc.guardrail_result.guardrail.name)
-                print(exc.guardrail_result.output.output_info)
                 continue
             except OutputGuardrailTripwireTriggered as exc:
                 print("🛑 Output guardrail triggered!")
                 print(exc.guardrail_result.guardrail.name)
-                print(exc.guardrail_result.output.output_info)
                 continue
 
 

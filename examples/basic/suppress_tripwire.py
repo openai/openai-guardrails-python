@@ -5,7 +5,6 @@ from contextlib import suppress
 from typing import Any
 
 from rich.console import Console
-from rich.panel import Panel
 
 from guardrails import GuardrailsAsyncOpenAI
 
@@ -39,7 +38,7 @@ async def process_input(
     guardrails_client: GuardrailsAsyncOpenAI,
     user_input: str,
     response_id: str | None = None,
-) -> str:
+) -> str | None:
     """Process user input, run guardrails (tripwire suppressed)."""
     try:
         # Use GuardrailsClient with suppress_tripwire=True
@@ -56,23 +55,19 @@ async def process_input(
                 guardrail_name = result.info.get("guardrail_name", "Unknown Guardrail")
                 if result.tripwire_triggered:
                     console.print(f"[bold yellow]Guardrail '{guardrail_name}' triggered![/bold yellow]")
-                    console.print(
-                        Panel(
-                            str(result),
-                            title=f"Guardrail Result: {guardrail_name}",
-                            border_style="yellow",
-                        )
-                    )
                 else:
                     console.print(f"[bold green]Guardrail '{guardrail_name}' passed.[/bold green]")
         else:
             console.print("[bold green]No guardrails triggered.[/bold green]")
 
+        if response.guardrail_results.tripwires_triggered:
+            return response_id
+
         console.print(f"\n[bold blue]Assistant output:[/bold blue] {response.output_text}\n")
         return response.id
 
     except Exception as e:
-        console.print(f"[bold red]Error: {e}[/bold red]")
+        console.print(f"[bold red]Error: {type(e).__name__}[/bold red]")
         return response_id
 
 

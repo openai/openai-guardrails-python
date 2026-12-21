@@ -235,7 +235,9 @@ def test_chat_completions_create_invokes_guardrails(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr("guardrails.resources.chat.chat.ThreadPoolExecutor", _InlineExecutor)
 
-    result = completions.create(messages=_messages(), model="gpt-test")
+    result = completions.create(messages=_messages(), model="gpt-test", safety_identifier="user-1")
+
+    assert client.llm_kwargs["safety_identifier"] == "user-1"
 
     assert result == "handled"  # noqa: S101
     assert client.preflight_calls[0]["stage"] == "pre_flight"  # noqa: S101
@@ -253,6 +255,7 @@ def test_chat_completions_stream_returns_streaming_wrapper(monkeypatch: pytest.M
 
     result = completions.create(messages=_messages(), model="gpt-test", stream=True, suppress_tripwire=True)
 
+    assert client.llm_kwargs["safety_identifier"] == "openai-guardrails-python"
     assert result == "stream"  # noqa: S101
     stream_call = client.stream_calls[0]
     assert stream_call["suppress"] is True  # noqa: S101
@@ -265,7 +268,9 @@ async def test_async_chat_completions_create_invokes_guardrails() -> None:
     client = _AsyncClient()
     completions = AsyncChatCompletions(cast("GuardrailsAsyncOpenAI", client))
 
-    result = await completions.create(messages=_messages(), model="gpt-test")
+    result = await completions.create(messages=_messages(), model="gpt-test", safety_identifier="user-2")
+
+    assert client.llm_kwargs["safety_identifier"] == "user-2"
 
     assert result == "async-handled"  # noqa: S101
     assert client.preflight_calls[0]["stage"] == "pre_flight"  # noqa: S101

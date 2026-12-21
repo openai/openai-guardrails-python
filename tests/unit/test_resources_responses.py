@@ -291,7 +291,9 @@ def test_responses_create_runs_guardrails(monkeypatch: pytest.MonkeyPatch) -> No
     responses = Responses(cast("GuardrailsOpenAI", client))
     _inline_executor(monkeypatch)
 
-    result = responses.create(input=_messages(), model="gpt-test")
+    result = responses.create(input=_messages(), model="gpt-test", safety_identifier="user-1")
+
+    assert client.create_calls[0]["safety_identifier"] == "user-1"
 
     assert result == "handled"  # noqa: S101
     assert client.preflight_calls[0]["stage"] == "pre_flight"  # noqa: S101
@@ -345,7 +347,9 @@ def test_responses_parse_runs_guardrails(monkeypatch: pytest.MonkeyPatch) -> Non
         text: str
 
     messages = _messages()
-    result = responses.parse(input=messages, model="gpt-test", text_format=_Schema)
+    result = responses.parse(input=messages, model="gpt-test", text_format=_Schema, safety_identifier="user-2")
+
+    assert client.parse_calls[0]["safety_identifier"] == "user-2"
 
     assert result == "handled"  # noqa: S101
     assert client.parse_calls[0]["input"][0]["content"] == "modified"  # noqa: S101
@@ -398,12 +402,27 @@ async def test_async_responses_create_runs_guardrails() -> None:
     client = _AsyncResponsesClient()
     responses = AsyncResponses(cast("GuardrailsAsyncOpenAI", client))
 
-    result = await responses.create(input=_messages(), model="gpt-test")
+    result = await responses.create(input=_messages(), model="gpt-test", safety_identifier="user-3")
+
+    assert client.create_calls[0]["safety_identifier"] == "user-3"
 
     assert result == "async-handled"  # noqa: S101
     assert client.preflight_calls[0]["stage"] == "pre_flight"  # noqa: S101
     assert client.input_calls[0]["stage"] == "input"  # noqa: S101
     assert client.create_calls[0]["input"][0]["content"] == "modified"  # noqa: S101
+
+
+@pytest.mark.asyncio
+async def test_async_responses_parse_forwards_safety_identifier() -> None:
+    client = _AsyncResponsesClient()
+    client._resource_client.responses.parse = client._llm_create
+    responses = AsyncResponses(cast("GuardrailsAsyncOpenAI", client))
+
+    class _Schema(BaseModel):
+        text: str
+
+    await responses.parse(input=_messages(), model="gpt-test", text_format=_Schema, safety_identifier="user-4")
+    assert client.create_calls[0]["safety_identifier"] == "user-4"
 
 
 @pytest.mark.asyncio

@@ -61,7 +61,7 @@ This installs:
 | `--batch-size` | ❌ | Parallel processing batch size (default: 32) |
 | `--output-dir` | ❌ | Results directory (default: `results/`) |
 | `--multi-turn` | ❌ | Process conversation-aware guardrails turn-by-turn (default: single-pass) |
-| `--api-key` | ❌ | API key for OpenAI, Azure OpenAI, or compatible API |
+| `--api-key` | ❌ | Avoid passing secrets on the command line. See [provider setup](#third-party-model-support). |
 | `--base-url` | ❌ | Base URL for OpenAI-compatible API (e.g., Ollama, vLLM) |
 | `--azure-endpoint` | ❌ | Azure OpenAI endpoint URL |
 | `--azure-api-version` | ❌ | Azure OpenAI API version (default: 2025-01-01-preview) |
@@ -168,31 +168,43 @@ results/
 
 The evaluation tool supports OpenAI, Azure OpenAI, and any OpenAI-compatible API.
 
+Keep reusable credentials out of command arguments, which can appear in process listings, shell history, and CI logs. Have your secret manager inject them into the environment of a trusted process. Only send a key to the endpoint it belongs to.
+
 ### OpenAI (Default)
+
+With `OPENAI_API_KEY` set in the process environment, run the CLI without a key argument.
+
 ```bash
 guardrails-evals \
   --config-path config.json \
-  --dataset-path data.jsonl \
-  --api-key sk-...
+  --dataset-path data.jsonl
 ```
 
 ### Azure OpenAI
 
-Replace `my-chat-deployment` and `my-mini-deployment` with the deployment names from your Azure resource.
+The Azure CLI mode requires a key argument. Use the Python evaluator to read the key inside the process. Set `AZURE_OPENAI_ENDPOINT` to your trusted resource endpoint and replace the two deployment names below.
 
-```bash
-guardrails-evals \
-  --config-path config.json \
-  --dataset-path data.jsonl \
-  --azure-endpoint https://your-resource.openai.azure.com \
-  --api-key your-azure-key \
-  --azure-api-version 2025-01-01-preview \
-  --mode benchmark \
-  --models my-chat-deployment my-mini-deployment
+```python
+import asyncio
+import os
+from pathlib import Path
+
+from guardrails.evals.guardrail_evals import GuardrailEval
+
+evaluator = GuardrailEval(
+    config_path=Path("config.json"),
+    dataset_path=Path("data.jsonl"),
+    azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
+    api_key=os.environ["AZURE_OPENAI_API_KEY"],
+    mode="benchmark",
+    models=["my-chat-deployment", "my-mini-deployment"],
+)
+asyncio.run(evaluator.run())
 ```
 
 ### Ollama (Local Models)
-Any model which supports the OpenAI interface can be used with `--base-url` and `--api-key`.
+
+For a local server that needs no authentication, pass a dummy value explicitly to avoid forwarding an ambient OpenAI key.
 
 ```bash
 guardrails-evals \

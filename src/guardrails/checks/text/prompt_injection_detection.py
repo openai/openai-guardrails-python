@@ -336,7 +336,7 @@ Previous context:
 
     except Exception as e:
         result = _create_skip_result(
-            f"Error during prompt injection detection check: {str(e)}",
+            "Error during prompt injection detection check",
             config.confidence_threshold,
             data=str(data),
         )

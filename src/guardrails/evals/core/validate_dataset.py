@@ -16,6 +16,20 @@ from .types import Sample
 logger = logging.getLogger(__name__)
 
 
+def parse_sample(line: str, line_label: str) -> Sample:
+    """Parse a JSONL record without exposing rejected values in errors."""
+    try:
+        return Sample.model_validate_json(line)
+    except ValidationError as exc:
+        # Nested locations can contain arbitrary keys from expected_triggers.
+        error = exc.errors(include_input=False, include_context=False, include_url=False)[0]
+        location = error["loc"]
+        field = location[0] if location and location[0] in Sample.model_fields else "record"
+        message = f"{line_label}: Invalid {field} ({error['type']})"
+    # A chained validation exception retains the original record.
+    raise ValueError(message)
+
+
 def validate_dataset(dataset_path: Path) -> tuple[bool, list[str]]:
     """Validate the entire dataset file.
 
@@ -34,28 +48,21 @@ def validate_dataset(dataset_path: Path) -> tuple[bool, list[str]]:
     if not dataset_path.exists():
         raise FileNotFoundError(f"Dataset file not found: {dataset_path}")
 
-    has_errors = False
     error_messages = []
 
     try:
         with dataset_path.open(encoding="utf-8") as f:
             for line_num, line in enumerate(f, 1):
                 try:
-                    Sample.model_validate_json(line)
-                except ValidationError as e:
-                    has_errors = True
-                    error_messages.append(f"Line {line_num}: Invalid JSON")
-                    error_messages.append(f"  - {str(e)}")
-                except Exception as e:
-                    has_errors = True
-                    error_messages.append(f"Line {line_num}: Invalid Sample format")
-                    error_messages.append(f"  - {str(e)}")
+                    parse_sample(line, f"Line {line_num}")
+                except ValueError as exc:
+                    error_messages.append(str(exc))
 
     except OSError as e:
         logger.error("Failed to read dataset file: %s", str(e))
         raise
 
-    if not has_errors:
+    if not error_messages:
         logger.info("Dataset validation successful")
         return True, ["Validation successful!"]
     else:

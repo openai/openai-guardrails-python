@@ -81,7 +81,7 @@ class Responses:
                 **kwargs,
             }
             if supports_safety_identifier(self._client._resource_client):
-                llm_kwargs["safety_identifier"] = SAFETY_IDENTIFIER
+                llm_kwargs.setdefault("safety_identifier", SAFETY_IDENTIFIER)
 
             llm_call_fn = partial(self._client._resource_client.responses.create, **llm_kwargs)
             ctx = copy_context()
@@ -150,7 +150,7 @@ class Responses:
                 **kwargs,
             }
             if supports_safety_identifier(self._client._resource_client):
-                llm_kwargs["safety_identifier"] = SAFETY_IDENTIFIER
+                llm_kwargs.setdefault("safety_identifier", SAFETY_IDENTIFIER)
 
             llm_call_fn = partial(self._client._resource_client.responses.parse, **llm_kwargs)
             ctx = copy_context()
@@ -257,7 +257,7 @@ class AsyncResponses:
             **kwargs,
         }
         if supports_safety_identifier(self._client._resource_client):
-            llm_kwargs["safety_identifier"] = SAFETY_IDENTIFIER
+            llm_kwargs.setdefault("safety_identifier", SAFETY_IDENTIFIER)
 
         llm_call = self._client._resource_client.responses.create(**llm_kwargs)
 
@@ -326,7 +326,7 @@ class AsyncResponses:
             **kwargs,
         }
         if supports_safety_identifier(self._client._resource_client):
-            llm_kwargs["safety_identifier"] = SAFETY_IDENTIFIER
+            llm_kwargs.setdefault("safety_identifier", SAFETY_IDENTIFIER)
 
         llm_call = self._client._resource_client.responses.parse(**llm_kwargs)
 

@@ -98,15 +98,13 @@ class OutputSchema:
         validated = validate_json(json_str, self._type_adapter, partial)
         if self._is_wrapped:
             if not isinstance(validated, dict):
-                # TODO: (ovallis) add logging here
                 raise ModelBehaviorError(
-                    f"Expected a dict, got {type(validated)} for JSON: {json_str}",
+                    "Expected a JSON object in model output",
                 )
 
             if _WRAPPER_DICT_KEY not in validated:
-                # TODO: (ovallis) add logging here
                 raise ModelBehaviorError(
-                    f"Could not find key {_WRAPPER_DICT_KEY} in JSON: {json_str}",
+                    f"Missing key {_WRAPPER_DICT_KEY} in model output",
                 )
             return validated[_WRAPPER_DICT_KEY]
         return validated

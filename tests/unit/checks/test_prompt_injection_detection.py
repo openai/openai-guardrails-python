@@ -262,6 +262,7 @@ async def test_prompt_injection_detection_handles_analysis_error(monkeypatch: py
 
     assert result.tripwire_triggered is False  # noqa: S101
     assert "Error during prompt injection detection check" in result.info["observation"]
+    assert str(error) not in result.info["observation"]
     assert result.execution_failed is True
     assert result.original_exception is error
 

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
 from guardrails.evals.core.types import Sample
-from guardrails.evals.guardrail_evals import GuardrailEval
+from guardrails.evals.guardrail_evals import GuardrailEval, main
 
 
 def _build_samples(count: int) -> list[Sample]:
@@ -74,3 +75,53 @@ def test_chunk_samples_rejects_invalid_size() -> None:
     samples = _build_samples(2)
     with pytest.raises(ValueError):
         list(GuardrailEval._chunk_samples(samples, 0))
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        '{"id":"private-record",',
+        '{"id":"a","data":"private-record","expected_triggers":{"private-key":"private-value"}}',
+    ],
+)
+def test_dataset_errors_keep_line_numbers_and_omit_rejected_values(tmp_path: Path, caplog: pytest.LogCaptureFixture, invalid: str) -> None:
+    from guardrails.evals.core import JsonlDatasetLoader, validate_dataset
+
+    dataset = tmp_path / "examples.jsonl"
+    valid = '{"id":"ok","data":"text","expected_triggers":{}}'
+    dataset.write_text(valid + "\n" + invalid, encoding="utf-8")
+    success, messages = validate_dataset(dataset)
+    assert not success
+    assert "Line 2" in messages[1]
+    with pytest.raises(ValueError, match="Invalid JSON in dataset at line 2") as caught:
+        JsonlDatasetLoader().load(dataset)
+    assert "private-" not in str(caught.value) + caplog.text + str(messages)
+    assert caught.value.__context__ is None
+    assert caught.value.__cause__ is None
+
+    dataset.write_text(valid + "\n\n", encoding="utf-8")
+    assert [sample.id for sample in JsonlDatasetLoader().load(dataset)] == ["ok"]
+
+
+def test_dataset_loader_preserves_filesystem_errors(tmp_path: Path) -> None:
+    """Opening a directory should preserve the platform's native file error."""
+    from guardrails.evals.core import JsonlDatasetLoader
+
+    with pytest.raises(OSError) as original:
+        tmp_path.read_text(encoding="utf-8")
+    with pytest.raises(type(original.value)) as caught:
+        JsonlDatasetLoader().load(tmp_path)
+    assert caught.value.errno == original.value.errno
+    assert caught.value.filename == original.value.filename
+
+
+def test_cli_help_keeps_real_credentials_out_of_command_examples(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(sys, "argv", ["guardrails-evals", "--help"])
+    with pytest.raises(SystemExit) as caught:
+        main()
+    assert caught.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "OPENAI_API_KEY" in help_text
+    examples = help_text.split("Examples:")[1]
+    assert "GuardrailEval" in examples
+    assert "--api-key" not in examples.replace("--api-key fake-key", "")

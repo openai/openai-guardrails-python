@@ -74,7 +74,6 @@ async def main():
                     border_style="red",
                 )
             )
-            print(f"Result details: {exc.guardrail_result.info}")
 
 
 if __name__ == "__main__":

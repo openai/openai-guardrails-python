@@ -212,13 +212,10 @@ async def moderation(
             else:
                 # Sync client - run in thread pool to avoid blocking event loop
                 resp = await asyncio.to_thread(_call_moderation_api_sync, client, data)
-        except NotFoundError as e:
+        except NotFoundError:
             # Moderation endpoint doesn't exist (e.g., Azure, third-party)
             # Fall back to OpenAI client with OPENAI_API_KEY env var
-            logger.debug(
-                "Moderation endpoint not available on context client, falling back to OpenAI: %s",
-                e,
-            )
+            logger.debug("Moderation endpoint not available on context client, falling back to OpenAI")
             if is_async:
                 client = _get_moderation_client()
                 resp = await _call_moderation_api_async(client, data)

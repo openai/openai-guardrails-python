@@ -433,7 +433,7 @@ async def run_guardrails(
                 )
 
             except Exception as exc:
-                logger.error("Guardrail '%s' failed to execute: %s", g.definition.name, exc)
+                logger.error("Guardrail '%s' failed to execute (%s)", g.definition.name, type(exc).__name__)
 
                 if raise_guardrail_errors:
                     # Re-raise the exception to stop execution
@@ -460,7 +460,7 @@ async def run_guardrails(
                     logger.error(
                         "Error in result_handler for guardrail '%s': %s",
                         g.definition.name,
-                        handler_err,
+                        type(handler_err).__name__,
                     )
             if result.tripwire_triggered:
                 logger.warning("Tripwire triggered by '%s'", g.definition.name)
