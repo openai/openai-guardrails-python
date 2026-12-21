@@ -1817,8 +1817,7 @@ def _validate_url_security(url_string: str, config: URLConfig) -> tuple[ParseRes
         has_explicit_scheme = False
         if "://" in url_string:
             # Standard URL with double-slash scheme (http://, https://, ftp://, etc.)
-            scheme = url_string.split(":", 1)[0]
-            parsed_url = urlparse(_normalize_browser_separators(url_string, scheme))
+            parsed_url = urlparse(url_string)
             original_scheme = parsed_url.scheme
             has_explicit_scheme = True
         elif ":" in url_string and url_string.split(":", 1)[0] in {"data", "javascript", "vbscript", "mailto"}:
@@ -1828,7 +1827,7 @@ def _validate_url_security(url_string: str, config: URLConfig) -> tuple[ParseRes
             has_explicit_scheme = True
         else:
             # Add http scheme for parsing only (user didn't specify a scheme)
-            parsed_url = urlparse(_normalize_browser_separators(f"http://{url_string}", "http"))
+            parsed_url = urlparse(f"http://{url_string}")
             original_scheme = None  # No explicit scheme
             has_explicit_scheme = False
 
@@ -1901,7 +1900,7 @@ def _is_url_allowed(
         allow_list: List of allowed URL patterns (domains, IPs, CIDR, full URLs).
         allow_subdomains: If True, subdomains of allowed domains are permitted.
         url_had_explicit_scheme: Whether the original URL included an explicit scheme.
-        complete_path: The separator-normalized path including semicolon parameters.
+        complete_path: The path for this URL spelling, including semicolon parameters.
 
     Returns:
         True if the URL matches any allow list entry, False otherwise.
@@ -2013,6 +2012,24 @@ def _is_url_allowed(
     return False
 
 
+def _validate_url(url_string: str, config: URLConfig) -> tuple[ParseResult | None, str]:
+    """Apply the security and allow-list checks to one spelling of a URL."""
+    parsed_url, reason, explicit = _validate_url_security(url_string, config)
+    # Hostless schemes only need the security checks.
+    if parsed_url is None or parsed_url.scheme in {"data", "javascript", "vbscript", "mailto"}:
+        return parsed_url, reason
+
+    if not _is_url_allowed(
+        parsed_url,
+        config.url_allow_list,
+        config.allow_subdomains,
+        explicit,
+        urlsplit(url_string if explicit else f"http://{url_string}").path,
+    ):
+        return None, "Not in allow list"
+    return parsed_url, ""
+
+
 async def urls(ctx: Any, data: str, config: URLConfig) -> GuardrailResult:
     """Detect URLs, validate their security properties, and apply the allow list.
 
@@ -2043,33 +2060,18 @@ async def urls(ctx: Any, data: str, config: URLConfig) -> GuardrailResult:
             blocked_reasons.append(f"{url_string}: {AMBIGUOUS_URL_REASON}")
             continue
 
-        # Validate URL with security checks
-        parsed_url, error_reason, url_had_explicit_scheme = _validate_url_security(url_string, config)
+        # Both the original URL and its browser interpretation must pass.
+        parsed_url, error_reason = _validate_url(url_string, config)
+        if parsed_url is not None:
+            normalized = _normalize_browser_separators(url_string, parsed_url.scheme)
+            if normalized != url_string:
+                parsed_url, error_reason = _validate_url(normalized, config)
 
         if parsed_url is None:
             blocked.append(url_string)
             blocked_reasons.append(f"{url_string}: {error_reason}")
-            continue
-
-        # Check against allow list
-        # Special schemes (data:, javascript:, mailto:) don't have meaningful hosts
-        # so they only need scheme validation, not host-based allow list checking
-        hostless_schemes = {"data", "javascript", "vbscript", "mailto"}
-        if parsed_url.scheme in hostless_schemes:
-            # For hostless schemes, only scheme permission matters (no allow list needed)
-            # They were already validated for scheme permission in _validate_url_security
-            allowed.append(url_string)
-        elif _is_url_allowed(
-            parsed_url,
-            config.url_allow_list,
-            config.allow_subdomains,
-            url_had_explicit_scheme,
-            urlsplit(_normalize_browser_separators(url_string if url_had_explicit_scheme else f"http://{url_string}", parsed_url.scheme)).path,
-        ):
-            allowed.append(url_string)
         else:
-            blocked.append(url_string)
-            blocked_reasons.append(f"{url_string}: Not in allow list")
+            allowed.append(url_string)
 
     return GuardrailResult(
         tripwire_triggered=bool(blocked),

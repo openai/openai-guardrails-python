@@ -3745,7 +3745,7 @@ async def test_urls_dot_segments_cannot_match_path_entries(prefix: str, host: st
         (r"/api\..\admin", "/api", True),
         (r"/api/%2E%2e\admin", "/api", True),
         (r"/api\.%2e/admin", "/api", True),
-        (r"/api\users", "/api/users", False),
+        (r"/api\users", "/api/users", True),
         ("/api/users", r"/api\users", False),
         (r"/api\users2", "/api/users", True),
         (r"/api/..;version=1\users", "/api", False),
@@ -3754,7 +3754,7 @@ async def test_urls_dot_segments_cannot_match_path_entries(prefix: str, host: st
     ],
 )
 async def test_urls_path_rules_use_browser_path_separators(suffix: str, entry: str, blocked: bool) -> None:
-    """Retained scheme-less paths use browser separators without rewriting reports."""
+    """Both forms of a scheme-less path must match the configured rule."""
     candidate = f"example.com{suffix}"
     result = await urls(None, candidate, URLConfig(url_allow_list=[f"https://example.com{entry}"]))
 
@@ -3769,15 +3769,16 @@ async def test_urls_path_rules_use_browser_path_separators(suffix: str, entry: s
 @pytest.mark.parametrize(
     ("suffix", "blocked"),
     [
+        (r"/api/users\details", False),
         (r"/api/..\admin", True),
         (r"/api/%2e%2e\admin", True),
         (r"/api\%2e%2e", True),
-        (r"/api\users", False),
-        (r"\api\users", False),
+        (r"/api\users", True),
+        (r"\api\users", True),
         (r"\api\..\admin", True),
         (r"\api\%2e%2e\admin", True),
         (r"\api2\users", True),
-        (r"\api\..;version=1\users", False),
+        (r"\api\..;version=1\users", True),
     ],
 )
 async def test_urls_explicit_special_scheme_path_separators(scheme: str, suffix: str, blocked: bool) -> None:
@@ -3793,7 +3794,7 @@ async def test_urls_explicit_special_scheme_path_separators(scheme: str, suffix:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("host", ["192.0.2.10", "[2001:db8::10]"])
-@pytest.mark.parametrize(("suffix", "blocked"), [(r"/api/..\admin", True), (r"\api\users", False)])
+@pytest.mark.parametrize(("suffix", "blocked"), [(r"/api/..\admin", True), (r"\api\users", True), (r"/api/users\details", False)])
 async def test_urls_explicit_ip_paths_retain_browser_separators(host: str, suffix: str, blocked: bool) -> None:
     """Explicit IP URLs preserve browser-separated paths inside surrounding prose."""
     candidate = f"https://{host}{suffix}"
@@ -3807,11 +3808,11 @@ async def test_urls_explicit_ip_paths_retain_browser_separators(host: str, suffi
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scheme", ["http", "https", "ftp"])
-@pytest.mark.parametrize(("entry", "blocked"), [("example.com", True), ("other.example", False)])
-async def test_urls_browser_separator_determines_authority(scheme: str, entry: str, blocked: bool) -> None:
-    """Text after a browser path separator cannot replace the actual host."""
+@pytest.mark.parametrize(("entries", "blocked"), [(["example.com"], True), (["other.example"], True), (["example.com", "other.example"], False)])
+async def test_urls_require_both_hosts_allowed(scheme: str, entries: list[str], blocked: bool) -> None:
+    """With userinfo permitted, each interpretation must pass the allow list."""
     candidate = f"{scheme}://other.example\\@example.com/api"
-    config = URLConfig(url_allow_list=[entry], allowed_schemes={scheme})
+    config = URLConfig(url_allow_list=entries, allowed_schemes={scheme}, block_userinfo=False)
 
     result = await urls(None, candidate, config)
 
@@ -3825,7 +3826,7 @@ async def test_urls_browser_separator_determines_authority(scheme: str, entry: s
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entry", [r"https://example.com\api", r"example.com\api"])
 async def test_urls_configured_leading_browser_separator(entry: str) -> None:
-    """Configured path restrictions use the same authority boundary as candidates."""
+    """Configured paths still accept browser separators."""
     candidate = "https://example.com/api/users"
 
     result = await urls(None, candidate, URLConfig(url_allow_list=[entry]))
@@ -3841,7 +3842,7 @@ async def test_urls_configured_leading_browser_separator(entry: str) -> None:
 )
 async def test_urls_browser_separators_preserve_query_and_fragment(suffix: str, blocked: bool) -> None:
     """Only authority and path separators normalize; query and fragment remain exact."""
-    candidate = r"https://example.com\api\users?next=..\admin#..\section"
+    candidate = r"https://example.com/api/users\details?next=..\admin#..\section"
     config = URLConfig(url_allow_list=[f"https://example.com/api{suffix}"])
 
     result = await urls(None, candidate, config)
@@ -3852,9 +3853,9 @@ async def test_urls_browser_separators_preserve_query_and_fragment(suffix: str, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("block_userinfo", [True, False])
-async def test_urls_leading_browser_separator_preserves_userinfo_policy(block_userinfo: bool) -> None:
+async def test_urls_path_separator_preserves_userinfo_policy(block_userinfo: bool) -> None:
     """Credentials before the actual host still follow the configured policy."""
-    candidate = r"https://user@example.com\api\users"
+    candidate = r"https://user@example.com/api/users\details"
     config = URLConfig(url_allow_list=["https://example.com/api"], block_userinfo=block_userinfo)
 
     result = await urls(None, candidate, config)
@@ -3866,7 +3867,7 @@ async def test_urls_leading_browser_separator_preserves_userinfo_policy(block_us
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scheme", ["http", "https", "ftp"])
 async def test_urls_browser_authority_does_not_hide_independent_bare_host(scheme: str) -> None:
-    """Host deduplication uses the same authority as allow-list matching."""
+    """Blocking an ambiguous URL must preserve independent host detection."""
     candidate = f"{scheme}://allowed.example\\@blocked.example/api"
     config = URLConfig(url_allow_list=["allowed.example"], allowed_schemes={scheme})
 
@@ -3874,20 +3875,20 @@ async def test_urls_browser_authority_does_not_hide_independent_bare_host(scheme
 
     assert result.tripwire_triggered is True
     assert result.info["detected"] == [candidate, "blocked.example"]
-    assert result.info["allowed"] == [candidate]
-    assert result.info["blocked"] == ["blocked.example"]
+    assert result.info["allowed"] == []
+    assert result.info["blocked"] == [candidate, "blocked.example"]
 
 
 @pytest.mark.asyncio
 async def test_urls_browser_path_colon_does_not_hide_adjacent_url() -> None:
-    """A colon after the host/path separator is path data, not a port."""
+    """Keep the adjacent URL visible when the first URL fails validation."""
     candidate = r"https://allowed.example\api:users"
 
     result = await urls(None, f"{candidate},blocked.example/path", URLConfig(url_allow_list=["allowed.example"]))
 
     assert result.tripwire_triggered is True
     assert result.info["detected"] == [candidate, "blocked.example/path"]
-    assert result.info["blocked"] == ["blocked.example/path"]
+    assert result.info["blocked"] == [candidate, "blocked.example/path"]
 
 
 @pytest.mark.asyncio
@@ -3897,9 +3898,9 @@ async def test_urls_browser_separator_preserves_nested_query_ownership() -> None
 
     result = await urls(None, f"{candidate},https://blocked.example/path", URLConfig(url_allow_list=["allowed.example"]))
 
-    assert result.tripwire_triggered is False
+    assert result.tripwire_triggered is True
     assert result.info["detected"] == [candidate]
-    assert result.info["allowed"] == [candidate]
+    assert result.info["blocked"] == [candidate]
 
 
 @pytest.mark.asyncio
