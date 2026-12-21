@@ -94,13 +94,12 @@ def _candidates(path: Path) -> Iterator[tuple[Path, os.stat_result]]:
 def _handle_matches(fd: int, path: Path) -> bool:
     """Compare the OS-reported path of the open handle with the inventory."""
     if sys.platform == "win32":
-        import ctypes
+        import ctypes.wintypes
         import msvcrt
-        from ctypes import wintypes
 
         final_name = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
-        final_name.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
-        final_name.restype = wintypes.DWORD
+        final_name.argtypes = [ctypes.wintypes.HANDLE, ctypes.wintypes.LPWSTR, ctypes.wintypes.DWORD, ctypes.wintypes.DWORD]
+        final_name.restype = ctypes.wintypes.DWORD
         buffer = ctypes.create_unicode_buffer(32768)
         size = final_name(msvcrt.get_osfhandle(fd), buffer, len(buffer), 0)
         if not size or size >= len(buffer):
