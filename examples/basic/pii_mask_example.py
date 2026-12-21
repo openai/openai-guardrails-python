@@ -101,13 +101,10 @@ async def process_input(
                     detected_entities = result.info.get("detected_entities", {})
                     masked_text = result.info.get("checked_text", user_input)
 
-                    # Show what text was actually sent to the LLM
+                    # Show entity types without printing the original input.
                     console.print(
                         Panel(
-                            f"PII detected and masked before sending to LLM:\n"
-                            f"Original: {user_input}\n"
-                            f"Sent to LLM: {masked_text}\n"
-                            f"Entities found: {', '.join(detected_entities.keys())}",
+                            f"PII detected and masked before sending to LLM:\nEntities found: {', '.join(detected_entities.keys())}",
                             title="PII Masking Applied",
                             border_style="yellow",
                         )
@@ -134,7 +131,6 @@ async def process_input(
         stage_name = exc.guardrail_result.info.get("stage_name", "unknown")
         guardrail_name = exc.guardrail_result.info.get("guardrail_name", "unknown")
         console.print(f"[bold red]Guardrail '{guardrail_name}' triggered in stage '{stage_name}'![/bold red]")
-        console.print(Panel(str(exc.guardrail_result), title="Guardrail Result", border_style="red"))
         # Guardrail blocked - user message NOT added to history
         raise
 
@@ -166,7 +162,7 @@ async def main() -> None:
                 # Already handled in process_input
                 continue
             except Exception as e:
-                console.print(f"\nError: {e}")
+                console.print(f"\nError: {type(e).__name__}")
                 continue
 
 

@@ -9,7 +9,7 @@ import logging
 from pathlib import Path
 
 from .types import DatasetLoader, Sample
-from .validate_dataset import validate_dataset
+from .validate_dataset import parse_sample
 
 logger = logging.getLogger(__name__)
 
@@ -29,18 +29,10 @@ class JsonlDatasetLoader(DatasetLoader):
         Raises:
             FileNotFoundError: If the dataset file does not exist
             ValueError: If the dataset validation fails
-            json.JSONDecodeError: If any line in the file is not valid JSON
         """
         path = Path(path)
         if not path.exists():
             raise FileNotFoundError(f"Dataset file not found: {path}")
-
-        # Validate dataset first
-        try:
-            validate_dataset(path)
-        except ValueError as e:
-            logger.error("Dataset validation failed: %s", e)
-            raise ValueError(f"Dataset validation failed: {e}") from e
 
         samples: list[Sample] = []
         try:
@@ -50,15 +42,14 @@ class JsonlDatasetLoader(DatasetLoader):
                     if not line:
                         continue
                     try:
-                        sample = Sample.model_validate_json(line)
-                        samples.append(sample)
-                    except Exception as e:
-                        logger.error("Invalid JSON in dataset at line %d: %s", line_num, e)
-                        raise ValueError(f"Invalid JSON in dataset at line {line_num}: {e}") from e
+                        samples.append(parse_sample(line, f"Invalid JSON in dataset at line {line_num}"))
+                    except ValueError as exc:
+                        logger.error("Dataset validation failed: %s", exc)
+                        raise
 
             logger.info("Loaded %d samples from %s", len(samples), path)
             return samples
 
         except OSError as e:
             logger.error("Error reading dataset file: %s", e)
-            raise OSError(f"Error reading dataset file: {e}") from e
+            raise

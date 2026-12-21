@@ -450,18 +450,19 @@ async def run_llm(
         return output_model.model_validate_json(result), token_usage
 
     except Exception as exc:
-        logger.exception("LLM guardrail failed for prompt: %s", system_prompt)
+        # Prompts and provider exceptions can both contain private input.
+        logger.error("LLM guardrail failed (%s)", type(exc).__name__)
 
         # Check if this is a content filter error - Azure OpenAI
         if "content_filter" in str(exc):
-            logger.warning("Content filter triggered by provider: %s", exc)
+            logger.warning("Content filter triggered by provider")
             return (
                 LLMErrorOutput(
                     flagged=True,
                     confidence=1.0,
                     info={
                         "third_party_filter": True,
-                        "error_message": str(exc),
+                        "error_message": "Content filter triggered by provider",
                     },
                 ),
                 no_usage,
@@ -472,7 +473,7 @@ async def run_llm(
                 flagged=False,
                 confidence=0.0,
                 info={
-                    "error_message": str(exc),
+                    "error_message": f"LLM guardrail failed ({type(exc).__name__})",
                 },
             ),
             no_usage,

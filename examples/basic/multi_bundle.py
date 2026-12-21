@@ -5,7 +5,6 @@ from contextlib import suppress
 
 from rich.console import Console
 from rich.live import Live
-from rich.panel import Panel
 
 from guardrails import GuardrailsAsyncOpenAI, GuardrailTripwireTriggered, total_guardrail_token_usage
 
@@ -119,13 +118,6 @@ async def main() -> None:
                 console.print(
                     f"🛑 Guardrail '{guardrail_name}' triggered in stage '{stage_name}'!",
                     style="bold red",
-                )
-                console.print(
-                    Panel(
-                        str(exc.guardrail_result),
-                        title="Guardrail Result",
-                        border_style="red",
-                    )
                 )
                 # on guardrail trip, just continue to next prompt
                 continue

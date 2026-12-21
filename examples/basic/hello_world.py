@@ -4,7 +4,6 @@ import asyncio
 from contextlib import suppress
 
 from rich.console import Console
-from rich.panel import Panel
 
 from guardrails import GuardrailsAsyncOpenAI, GuardrailTripwireTriggered, total_guardrail_token_usage
 
@@ -86,13 +85,6 @@ async def main() -> None:
             except GuardrailTripwireTriggered as exc:
                 stage_name = exc.guardrail_result.info.get("stage_name", "unknown")
                 console.print(f"\n🛑 [bold red]Guardrail triggered in stage '{stage_name}'![/bold red]")
-                console.print(
-                    Panel(
-                        str(exc.guardrail_result),
-                        title="Guardrail Result",
-                        border_style="red",
-                    )
-                )
                 continue
 
 

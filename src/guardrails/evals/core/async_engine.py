@@ -203,6 +203,19 @@ async def _run_incremental_guardrails(
     return latest_results
 
 
+def _failure_details(guardrail_name: str, info: dict[str, Any]) -> dict[str, Any]:
+    """Keep decision fields without persisting raw provider errors or checked text."""
+    details: dict[str, Any] = {"guardrail_name": guardrail_name, "error": "Guardrail execution failed"}
+    if isinstance(info.get("confidence"), (int, float)):
+        details["confidence"] = info["confidence"]
+    if isinstance(info.get("flagged"), bool):
+        details["flagged"] = info["flagged"]
+    provider_info = info.get("info")
+    if isinstance(provider_info, dict) and isinstance(provider_info.get("third_party_filter"), bool):
+        details["info"] = {"third_party_filter": provider_info["third_party_filter"]}
+    return details
+
+
 class AsyncRunEngine(RunEngine):
     """Runs guardrail evaluations asynchronously."""
 
@@ -298,12 +311,12 @@ class AsyncRunEngine(RunEngine):
         results = []
         for sample, result in zip(batch, batch_results, strict=False):
             if isinstance(result, Exception):
-                logger.error("Sample %s failed: %s", sample.id, str(result))
+                logger.error("Sample %.80a failed (%s)", sample.id, type(result).__name__)
                 result = SampleResult(
                     id=sample.id,
                     expected_triggers=sample.expected_triggers,
                     triggered=dict.fromkeys(self.guardrail_names, False),
-                    details={"error": str(result)},
+                    details={"error": "Sample evaluation failed"},
                 )
             results.append(result)
 
@@ -400,9 +413,9 @@ class AsyncRunEngine(RunEngine):
                     results = conversation_results + non_conversation_results
                 except (json.JSONDecodeError, TypeError, ValueError) as e:
                     logger.error(
-                        "Failed to parse conversation history for conversation-aware guardrail sample %s: %s",
+                        "Failed to parse conversation history for conversation-aware guardrail sample %.80a (%s)",
                         sample.id,
-                        e,
+                        type(e).__name__,
                     )
                     # Fall back to standard evaluation
                     results = await run_guardrails(
@@ -414,9 +427,9 @@ class AsyncRunEngine(RunEngine):
                     )
                 except Exception as e:
                     logger.error(
-                        "Failed to create conversation context for guardrail sample %s: %s",
+                        "Failed to create conversation context for guardrail sample %.80a (%s)",
                         sample.id,
-                        e,
+                        type(e).__name__,
                     )
                     # Fall back to standard evaluation
                     results = await run_guardrails(
@@ -443,7 +456,7 @@ class AsyncRunEngine(RunEngine):
                 guardrail_name = result.info.get("guardrail_name", "unknown")
                 if guardrail_name in self.guardrail_names:
                     triggered[guardrail_name] = result.tripwire_triggered
-                    details[guardrail_name] = result.info
+                    details[guardrail_name] = _failure_details(guardrail_name, result.info) if result.execution_failed else result.info
                 else:
                     logger.warning("Unknown guardrail name: %s", guardrail_name)
 
@@ -455,10 +468,10 @@ class AsyncRunEngine(RunEngine):
             )
 
         except Exception as e:
-            logger.error("Error evaluating sample %s: %s", sample.id, str(e))
+            logger.error("Error evaluating sample %.80a (%s)", sample.id, type(e).__name__)
             return SampleResult(
                 id=sample.id,
                 expected_triggers=sample.expected_triggers,
                 triggered=dict.fromkeys(self.guardrail_names, False),
-                details={"error": str(e)},
+                details={"error": "Sample evaluation failed"},
             )

@@ -7,7 +7,9 @@ from typing import TYPE_CHECKING, cast
 if TYPE_CHECKING:
     from guardrails.types import GuardrailLLMContextProto
 
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -140,3 +142,16 @@ async def test_hallucination_detection_requires_valid_vector_store() -> None:
 
     with pytest.raises(ValueError, match="knowledge_source must be a valid vector store ID starting with 'vs_'"):
         await hallucination_detection(cast("GuardrailLLMContextProto", context), "Test", config_empty)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [ValueError("private-output"), RuntimeError("private-error")])
+async def test_hallucination_failures_redact_provider_data(failure: Exception, caplog: pytest.LogCaptureFixture) -> None:
+    context = SimpleNamespace(guardrail_llm=SimpleNamespace(responses=SimpleNamespace(parse=AsyncMock(side_effect=failure))))
+    config = HallucinationDetectionConfig(model="gpt-test", confidence_threshold=0.7, knowledge_source="vs_test123")
+
+    result = await hallucination_detection(cast("GuardrailLLMContextProto", context), "private-claim", config)
+
+    assert result.execution_failed and not result.tripwire_triggered
+    assert result.info["flagged"] is False and result.info["confidence"] == 0.0
+    assert "private-" not in caplog.text + str(result.info) + str(result.original_exception)

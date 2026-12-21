@@ -663,18 +663,12 @@ Examples:
   # Benchmark mode with OpenAI models
   guardrails-evals --config-path config.json --dataset-path data.jsonl --mode benchmark --models gpt-6.2-sol gpt-6-luna
 
-  # Azure OpenAI benchmark
-  guardrails-evals --config-path config.json --dataset-path data.jsonl --mode benchmark \\
-    --azure-endpoint https://your-resource.openai.azure.com --api-key your-key \\
-    --models my-chat-deployment my-mini-deployment
+  # For Azure or authenticated compatible servers, use GuardrailEval in Python.
+  # Read api_key from a trusted environment inside the process. See the evaluation guide.
 
-  # Ollama local models
+  # Local Ollama without authentication. Use a dummy key to avoid forwarding a real one.
   guardrails-evals --config-path config.json --dataset-path data.jsonl --mode benchmark \\
     --base-url http://localhost:11434/v1 --api-key fake-key --models llama3 mistral
-
-  # vLLM or other OpenAI-compatible API
-  guardrails-evals --config-path config.json --dataset-path data.jsonl --mode benchmark \\
-    --base-url http://your-server:8000/v1 --api-key your-key --models your-model
 
   # Module execution during local development
   python -m guardrails.evals.guardrail_evals --config-path config.json --dataset-path data.jsonl
@@ -732,7 +726,7 @@ Examples:
     parser.add_argument(
         "--api-key",
         type=str,
-        help="API key for OpenAI, Azure OpenAI, or OpenAI-compatible API",
+        help="Command arguments may be visible to others. Use OPENAI_API_KEY for OpenAI or the Python evaluator for private keys.",
     )
     parser.add_argument(
         "--base-url",

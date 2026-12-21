@@ -50,7 +50,7 @@ class BenchmarkMetricsCalculator:
 
         for result in results:
             if guardrail_name not in result.expected_triggers:
-                logger.warning("Guardrail '%s' not found in expected_triggers for sample %s", guardrail_name, result.id)
+                logger.warning("Guardrail '%s' not found in expected_triggers for sample %.80a", guardrail_name, result.id)
                 continue
 
             expected = result.expected_triggers[guardrail_name]

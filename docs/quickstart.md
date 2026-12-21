@@ -72,7 +72,7 @@ The examples use `gpt-6.3-astra` for Responses and `gpt-6.2-sol` for Chat Comple
 ```python
 import asyncio
 from pathlib import Path
-from guardrails import GuardrailsAsyncOpenAI
+from guardrails import GuardrailsAsyncOpenAI, GuardrailTripwireTriggered
 
 async def main():
     # Use GuardrailsAsyncOpenAI instead of AsyncOpenAI
@@ -88,7 +88,7 @@ async def main():
         print(response.output_text)
         
     except GuardrailTripwireTriggered as exc:
-        print(f"Guardrail triggered: {exc.guardrail_result.info}")
+        print("Guardrail triggered", exc.guardrail_result.info.get("guardrail_name"))
 
 asyncio.run(main())
 ```

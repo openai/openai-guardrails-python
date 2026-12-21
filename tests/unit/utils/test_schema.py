@@ -20,10 +20,14 @@ def test_validate_json_success() -> None:
     assert result.message == "hi"  # noqa: S101
 
 
-def test_validate_json_error() -> None:
+def test_validate_json_error(caplog: pytest.LogCaptureFixture) -> None:
     adapter = TypeAdapter(_Payload)
-    with pytest.raises(ModelBehaviorError):
-        validate_json('{"message": 5}', adapter, partial=False)
+    with caplog.at_level("DEBUG"), pytest.raises(ModelBehaviorError) as caught:
+        validate_json('{"message": ["private-output"]}', adapter, partial=False)
+
+    assert "private-output" not in str(caught.value) + caplog.text
+    assert caught.value.__context__ is None
+    assert caught.value.__cause__ is None
 
 
 def test_ensure_strict_json_schema_enforces_constraints() -> None:

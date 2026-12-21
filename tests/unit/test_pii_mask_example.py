@@ -60,8 +60,14 @@ async def test_successful_turn_retains_checked_input(example: dict[str, Any], pr
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error", [RuntimeError("provider unavailable"), GuardrailTripwireTriggered(GuardrailResult(True))])
-async def test_failed_turn_preserves_history(example: dict[str, Any], error: Exception) -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("provider unavailable"),
+        GuardrailTripwireTriggered(GuardrailResult(True, info={"detected_entities": {"email": ["private-output"]}})),
+    ],
+)
+async def test_failed_turn_preserves_history(example: dict[str, Any], error: Exception, capsys: pytest.CaptureFixture[str]) -> None:
     client = MagicMock()
     client.chat.completions.create = AsyncMock(side_effect=error)
     history = [{"role": "system", "content": "Be helpful."}]
@@ -69,4 +75,5 @@ async def test_failed_turn_preserves_history(example: dict[str, Any], error: Exc
     with pytest.raises(type(error)):
         await example["process_input"](client, "sample input", history)
 
+    assert "private-output" not in capsys.readouterr().out
     assert history == [{"role": "system", "content": "Be helpful."}]

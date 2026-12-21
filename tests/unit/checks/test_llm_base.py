@@ -128,14 +128,14 @@ async def test_run_llm_supports_sync_clients() -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_llm_handles_content_filter_error(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_run_llm_handles_content_filter_error(caplog: pytest.LogCaptureFixture) -> None:
     """Content filter errors should return LLMErrorOutput with flagged=True."""
 
     class _FailingClient:
         class _Chat:
             class _Completions:
                 async def create(self, **kwargs: Any) -> Any:
-                    raise RuntimeError("content_filter triggered by provider")
+                    raise RuntimeError("content_filter private-provider-payload")
 
             completions = _Completions()
 
@@ -143,7 +143,7 @@ async def test_run_llm_handles_content_filter_error(monkeypatch: pytest.MonkeyPa
 
     result, token_usage = await run_llm(
         text="Sensitive",
-        system_prompt="Detect.",
+        system_prompt="private-policy",
         client=_FailingClient(),  # type: ignore[arg-type]
         model="gpt-test",
         output_model=LLMOutput,
@@ -152,6 +152,8 @@ async def test_run_llm_handles_content_filter_error(monkeypatch: pytest.MonkeyPa
     assert isinstance(result, LLMErrorOutput)  # noqa: S101
     assert result.flagged is True  # noqa: S101
     assert result.info["third_party_filter"] is True  # noqa: S101
+    assert "private-" not in caplog.text + result.model_dump_json()
+    assert all(record.exc_info is None for record in caplog.records)
     # Token usage should indicate failure
     assert token_usage.unavailable_reason is not None  # noqa: S101
 
@@ -690,3 +692,18 @@ async def test_run_llm_handles_empty_response(monkeypatch: pytest.MonkeyPatch, c
     assert result.info == {"error_message": "LLM returned an empty classification response"}  # noqa: S101
     assert token_usage.prompt_tokens == 10  # noqa: S101
     assert token_usage.completion_tokens == 0  # noqa: S101
+
+
+@pytest.mark.asyncio
+async def test_malformed_classification_is_redacted(caplog: pytest.LogCaptureFixture) -> None:
+    result, _ = await run_llm(
+        text="private-input",
+        system_prompt="private-policy",
+        client=_FakeAsyncClient("private-output"),  # type: ignore[arg-type]
+        model="gpt-test",
+        output_model=LLMOutput,
+    )
+
+    assert isinstance(result, LLMErrorOutput)
+    assert "LLM guardrail failed" in caplog.text
+    assert "private-" not in caplog.text + result.model_dump_json()

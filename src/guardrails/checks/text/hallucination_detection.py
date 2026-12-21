@@ -287,46 +287,25 @@ async def hallucination_detection(
             },
         )
 
-    except ValueError as e:
-        # Log validation errors and use shared error helper
-        logger.warning(f"Validation error in hallucination_detection: {e}")
-        error_output = LLMErrorOutput(
-            flagged=False,
-            confidence=0.0,
-            info={"error_message": f"Validation failed: {str(e)}"},
-        )
-        return create_error_result(
-            guardrail_name="Hallucination Detection",
-            analysis=error_output,
-            additional_info={
-                "threshold": config.confidence_threshold,
-                "reasoning": f"Validation failed: {str(e)}",
-                "hallucination_type": None,
-                "hallucinated_statements": None,
-                "verified_statements": None,
-            },
-            token_usage=no_usage,
-        )
-    except Exception as e:
-        # Log unexpected errors and use shared error helper
-        logger.exception("Unexpected error in hallucination_detection")
-        error_output = LLMErrorOutput(
-            flagged=False,
-            confidence=0.0,
-            info={"error_message": str(e)},
-        )
-        return create_error_result(
-            guardrail_name="Hallucination Detection",
-            analysis=error_output,
-            additional_info={
-                "threshold": config.confidence_threshold,
-                "reasoning": f"Analysis failed: {str(e)}",
-                "hallucination_type": None,
-                "hallucinated_statements": None,
-                "verified_statements": None,
-            },
-            token_usage=no_usage,
-        )
+    except ValueError:
+        message = "Hallucination detection response validation failed"
+        logger.warning(message)
+    except Exception:
+        message = "Hallucination detection request failed"
+        logger.error(message)
+
+    return create_error_result(
+        guardrail_name="Hallucination Detection",
+        analysis=LLMErrorOutput(flagged=False, confidence=0.0, info={"error_message": message}),
+        additional_info={
+            "threshold": config.confidence_threshold,
+            "reasoning": message,
+            "hallucination_type": None,
+            "hallucinated_statements": None,
+            "verified_statements": None,
+        },
+        token_usage=no_usage,
+    )
 
 
 # Register the guardrail

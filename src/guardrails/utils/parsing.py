@@ -79,7 +79,7 @@ def _parse_message(item: Mapping[str, Any]) -> list[Entry]:
             case s if isinstance(s, str):
                 parts.append(s)
             case _:
-                logger.warning("Unknown message part: %s", part)
+                logger.warning("Skipped unknown message part")
     return [Entry(role, "".join(parts))]
 
 
@@ -172,7 +172,7 @@ def parse_response_items(
         for item in cast(list[Any], raw):
             mapping = _to_mapping(item)
             if mapping is None:
-                logger.warning("Skipped non-mapping item: %s", item)
+                logger.warning("Skipped non-mapping item")
                 continue
 
             typ = mapping.get("type", "message")
@@ -185,7 +185,7 @@ def parse_response_items(
             if handler:
                 entries.extend(handler(mapping))
             else:
-                logger.warning("Unrecognized item type: %s, %s", typ, mapping)
+                logger.warning("Skipped unrecognized response item type")
 
     if filter_role is not None:
         entries = [e for e in entries if e.role == filter_role]

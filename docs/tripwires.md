@@ -11,7 +11,7 @@ Tripwires are the core mechanism by which Guardrails enforce safety policies. Wh
 
 ## Default Behavior: Blocking
 
-Tripwires raise exceptions by default:
+Tripwires raise exceptions by default. Log only the guardrail name or stage. The full `info` dictionary can contain blocked credentials, personal data, and the original input.
 
 Python
 ```python
@@ -28,7 +28,7 @@ try:
     print(response.output_text)
     
 except GuardrailTripwireTriggered as exc:
-    print(f"Guardrail triggered: {exc.guardrail_result.info}")
+    print("Guardrail triggered", exc.guardrail_result.info.get("guardrail_name"))
 ```
 
 

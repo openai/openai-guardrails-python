@@ -98,7 +98,7 @@ class ChatCompletions:
                 **kwargs,
             }
             if supports_safety_identifier(self._client._resource_client):
-                llm_kwargs["safety_identifier"] = SAFETY_IDENTIFIER
+                llm_kwargs.setdefault("safety_identifier", SAFETY_IDENTIFIER)
 
             llm_call_fn = partial(self._client._resource_client.chat.completions.create, **llm_kwargs)
             ctx = copy_context()
@@ -177,7 +177,7 @@ class AsyncChatCompletions:
             **kwargs,
         }
         if supports_safety_identifier(self._client._resource_client):
-            llm_kwargs["safety_identifier"] = SAFETY_IDENTIFIER
+            llm_kwargs.setdefault("safety_identifier", SAFETY_IDENTIFIER)
 
         llm_call = self._client._resource_client.chat.completions.create(**llm_kwargs)
 
