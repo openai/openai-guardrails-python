@@ -3741,6 +3741,7 @@ async def test_urls_dot_segments_cannot_match_path_entries(prefix: str, host: st
 @pytest.mark.parametrize(
     ("suffix", "entry", "blocked"),
     [
+        (r"/api/C:\\docs", "/api", False),
         (r"/api/..\admin", "/api", True),
         (r"/api\..\admin", "/api", True),
         (r"/api/%2E%2e\admin", "/api", True),
@@ -3824,6 +3825,20 @@ async def test_urls_require_both_hosts_allowed(scheme: str, entries: list[str], 
 
 
 @pytest.mark.asyncio
+async def test_urls_block_userinfo_in_original_url_by_default() -> None:
+    """Both hosts are allowed, but only the original spelling contains userinfo."""
+    candidate = r"https://other.example\@example.com/api"
+    config = URLConfig(url_allow_list=["example.com", "other.example"])
+
+    result = await urls(None, candidate, config)
+
+    assert result.tripwire_triggered is True
+    assert result.info["allowed"] == []
+    assert result.info["blocked"] == [candidate]
+    assert result.info["blocked_reasons"] == [f"{candidate}: Contains userinfo (potential credential injection)"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("entry", [r"https://example.com\api", r"example.com\api"])
 async def test_urls_configured_leading_browser_separator(entry: str) -> None:
     """Configured paths still accept browser separators."""
@@ -3889,6 +3904,17 @@ async def test_urls_browser_path_colon_does_not_hide_adjacent_url() -> None:
     assert result.tripwire_triggered is True
     assert result.info["detected"] == [candidate, "blocked.example/path"]
     assert result.info["blocked"] == [candidate, "blocked.example/path"]
+
+
+@pytest.mark.asyncio
+async def test_urls_browser_path_colon_preserves_comma_in_path() -> None:
+    """A comma followed by path data belongs to the same detected URL."""
+    candidate = r"https://allowed.example\api:users,details"
+
+    result = await urls(None, candidate, URLConfig(url_allow_list=["allowed.example"]))
+
+    assert result.info["detected"] == [candidate]
+    assert result.info["blocked"] == [candidate]
 
 
 @pytest.mark.asyncio

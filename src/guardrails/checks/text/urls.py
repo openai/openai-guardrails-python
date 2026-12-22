@@ -1796,7 +1796,7 @@ def _normalize_browser_separators(url_string: str, scheme: str) -> str:
     return before_query.replace("\\", "/") + query_separator + query + fragment_separator + fragment
 
 
-def _validate_url_security(url_string: str, config: URLConfig) -> tuple[ParseResult | None, str, bool]:
+def _validate_url_security(url_string: str, config: URLConfig, *, has_explicit_scheme: bool | None = None) -> tuple[ParseResult | None, str, bool]:
     """Validate URL security properties using urllib.parse.
 
     Checks URL structure, validates the scheme is allowed, and ensures no
@@ -1805,6 +1805,7 @@ def _validate_url_security(url_string: str, config: URLConfig) -> tuple[ParseRes
     Args:
         url_string: The URL string to validate.
         config: Configuration specifying allowed schemes and userinfo policy.
+        has_explicit_scheme: Whether the original URL had a scheme. Infer on the first pass.
 
     Returns:
         A tuple of (parsed_url, error_reason, had_explicit_scheme). If validation
@@ -1813,36 +1814,22 @@ def _validate_url_security(url_string: str, config: URLConfig) -> tuple[ParseRes
         If validation fails, parsed_url is None and error_reason describes the failure.
     """
     try:
-        # Parse URL - track whether scheme was explicit
-        has_explicit_scheme = False
-        if "://" in url_string:
-            # Standard URL with double-slash scheme (http://, https://, ftp://, etc.)
-            parsed_url = urlparse(url_string)
-            original_scheme = parsed_url.scheme
-            has_explicit_scheme = True
-        elif ":" in url_string and url_string.split(":", 1)[0] in {"data", "javascript", "vbscript", "mailto"}:
-            # Special single-colon schemes
-            parsed_url = urlparse(url_string)
-            original_scheme = parsed_url.scheme
-            has_explicit_scheme = True
-        else:
-            # Add http scheme for parsing only (user didn't specify a scheme)
-            parsed_url = urlparse(f"http://{url_string}")
-            original_scheme = None  # No explicit scheme
-            has_explicit_scheme = False
+        special_schemes = {"data", "javascript", "vbscript", "mailto"}
+        if has_explicit_scheme is None:
+            has_explicit_scheme = "://" in url_string or (":" in url_string and url_string.partition(":")[0] in special_schemes)
+        parsed_url = urlparse(url_string if has_explicit_scheme else f"http://{url_string}")
 
         # Basic validation: must have scheme and netloc (except for special schemes)
         if not parsed_url.scheme:
             return None, "Invalid URL format", False
 
         # Special schemes like data: and javascript: don't need netloc
-        special_schemes = {"data", "javascript", "vbscript", "mailto"}
         if parsed_url.scheme not in special_schemes and not parsed_url.netloc:
             return None, "Invalid URL format", False
 
         # Security validations - only validate scheme if it was explicitly provided
-        if has_explicit_scheme and original_scheme not in config.allowed_schemes:
-            return None, f"Blocked scheme: {original_scheme}", has_explicit_scheme
+        if has_explicit_scheme and parsed_url.scheme not in config.allowed_schemes:
+            return None, f"Blocked scheme: {parsed_url.scheme}", has_explicit_scheme
 
         if config.block_userinfo and (parsed_url.username or parsed_url.password):
             return None, "Contains userinfo (potential credential injection)", has_explicit_scheme
@@ -2012,12 +1999,13 @@ def _is_url_allowed(
     return False
 
 
-def _validate_url(url_string: str, config: URLConfig) -> tuple[ParseResult | None, str]:
+def _validate_url(url_string: str, config: URLConfig, *, has_explicit_scheme: bool | None = None) -> tuple[ParseResult | None, str, bool]:
     """Apply the security and allow-list checks to one spelling of a URL."""
-    parsed_url, reason, explicit = _validate_url_security(url_string, config)
+    result = _validate_url_security(url_string, config, has_explicit_scheme=has_explicit_scheme)
+    parsed_url, _, explicit = result
     # Hostless schemes only need the security checks.
     if parsed_url is None or parsed_url.scheme in {"data", "javascript", "vbscript", "mailto"}:
-        return parsed_url, reason
+        return result
 
     if not _is_url_allowed(
         parsed_url,
@@ -2026,8 +2014,8 @@ def _validate_url(url_string: str, config: URLConfig) -> tuple[ParseResult | Non
         explicit,
         urlsplit(url_string if explicit else f"http://{url_string}").path,
     ):
-        return None, "Not in allow list"
-    return parsed_url, ""
+        return None, "Not in allow list", explicit
+    return result
 
 
 async def urls(ctx: Any, data: str, config: URLConfig) -> GuardrailResult:
@@ -2061,11 +2049,12 @@ async def urls(ctx: Any, data: str, config: URLConfig) -> GuardrailResult:
             continue
 
         # Both the original URL and its browser interpretation must pass.
-        parsed_url, error_reason = _validate_url(url_string, config)
+        parsed_url, error_reason, explicit = _validate_url(url_string, config)
         if parsed_url is not None:
             normalized = _normalize_browser_separators(url_string, parsed_url.scheme)
             if normalized != url_string:
-                parsed_url, error_reason = _validate_url(normalized, config)
+                # Normalizing a path can introduce "://" without adding a scheme.
+                parsed_url, error_reason, _ = _validate_url(normalized, config, has_explicit_scheme=explicit)
 
         if parsed_url is None:
             blocked.append(url_string)
