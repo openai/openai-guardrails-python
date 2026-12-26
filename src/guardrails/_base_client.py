@@ -438,13 +438,12 @@ class GuardrailsBaseClient:
             getattr(getattr(choice0, "delta", None), "content", None),
             getattr(getattr(choice0, "message", None), "content", None),
             getattr(response, "output_text", None),
-            getattr(response, "delta", None),
+            # Responses also uses string deltas for tool arguments, reasoning, and refusals.
+            getattr(response, "delta", None) if getattr(response, "type", None) == "response.output_text.delta" else None,
         )
         for value in candidates:
             if isinstance(value, str):
                 return value or ""
-        if getattr(response, "type", None) == "response.output_text.delta":
-            return getattr(response, "delta", "") or ""
         return ""
 
     def _create_default_context(self) -> GuardrailLLMContextProto:

@@ -26,9 +26,7 @@ async def process_input(guardrails_client: GuardrailsAsyncOpenAI, user_input: st
 
         # Stream with output guardrail checks
         async for chunk in stream:
-            # Access streaming response exactly like native OpenAI API
-            # For responses API streaming, check for delta content
-            if hasattr(chunk, "delta") and chunk.delta:
+            if chunk.type == "response.output_text.delta":
                 print(chunk.delta, end="", flush=True)
 
         # Get the response ID from the final chunk

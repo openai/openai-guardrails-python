@@ -121,8 +121,25 @@ async def test_agent_output_url_policy(output: str | list[str], blocked: bool, r
             assert result.output_guardrail_results[0].output.output_info["blocked"] == []
 
 
+@pytest.fixture
+def response_stream_events() -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "response.output_text.delta",
+            "item_id": "msg_test",
+            "output_index": 0,
+            "content_index": 0,
+            "delta": "hello",
+            "logprobs": [],
+            "sequence_number": 1,
+        }
+    ]
+
+
 @pytest_asyncio.fixture
-async def client_case(request: pytest.FixtureRequest) -> AsyncIterator[tuple[Any, list[Any], bool, bool]]:
+async def client_case(
+    request: pytest.FixtureRequest, response_stream_events: list[dict[str, Any]]
+) -> AsyncIterator[tuple[Any, list[Any], bool, bool]]:
     asynchronous, azure = request.param
     requests: list[Any] = []
 
@@ -141,18 +158,11 @@ async def client_case(request: pytest.FixtureRequest) -> AsyncIterator[tuple[Any
                     "model": "test-model",
                     "choices": [{"index": 0, "delta": {"content": "hello"}, "finish_reason": None}],
                 }
+                events = [event]
             else:
-                event = {
-                    "type": "response.output_text.delta",
-                    "item_id": "msg_test",
-                    "output_index": 0,
-                    "content_index": 0,
-                    "delta": "hello",
-                    "sequence_number": 1,
-                }
-            return http.Response(
-                200, headers={"content-type": "text/event-stream"}, content=f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n".encode()
-            )
+                events = response_stream_events
+            data = "".join(f"data: {json.dumps(item)}\n\n" for item in events)
+            return http.Response(200, headers={"content-type": "text/event-stream"}, content=f"{data}data: [DONE]\n\n".encode())
         text = '{"answer":"hello"}' if "text" in body else "hello"
         return http.Response(200, json=response_body(chat, text))
 
@@ -363,6 +373,38 @@ async def test_create_wire_contract(client_case: Any, api: str, stream: bool) ->
             assert "/deployments/test-model/chat/completions" in req.url.path
     else:
         assert req.headers["authorization"] == "Bearer test-key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_case", CLIENTS, indirect=True)
+async def test_responses_stream_checks_only_output_text(client_case: Any, response_stream_events: list[dict[str, Any]]) -> None:
+    """Forward all events while checking only the concatenated assistant text."""
+    make, _, asynchronous, _ = client_case
+    text = {**response_stream_events[0], "output_index": 3}
+    response_stream_events[:] = [
+        {
+            "type": "response.reasoning_summary_text.delta",
+            "item_id": "rs_1",
+            "output_index": 0,
+            "summary_index": 0,
+            "delta": "private",
+            "sequence_number": 1,
+        },
+        {"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 1, "delta": '{"cmd":"private"}', "sequence_number": 2},
+        {"type": "response.refusal.delta", "item_id": "msg_1", "output_index": 2, "content_index": 0, "delta": "private.", "sequence_number": 3},
+        {**text, "delta": "hel", "sequence_number": 4},
+        {**text, "delta": "lo", "sequence_number": 5},
+    ]
+
+    async def collect(keyword: str) -> list[Any]:
+        stream = await invoke(make(pipeline("output", keyword)), asynchronous, "responses", stream=True)
+        return [chunk async for chunk in stream] if asynchronous else await asyncio.to_thread(list, stream)
+
+    chunks = await collect("private")
+    assert [(chunk.type, chunk.delta) for chunk in chunks] == [(event["type"], event["delta"]) for event in response_stream_events]
+    with pytest.raises(guardrails.GuardrailTripwireTriggered) as exc:
+        await collect("hello")
+    assert exc.value.guardrail_result.info["matched"] == ["hello"]
 
 
 @pytest.mark.asyncio
