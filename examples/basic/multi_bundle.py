@@ -75,7 +75,7 @@ async def process_input(
             async for chunk in stream:
                 last_chunk = chunk
                 # Access streaming response exactly like native OpenAI API (flattened)
-                if hasattr(chunk, "delta") and chunk.delta:
+                if chunk.type == "response.output_text.delta":
                     output_text += chunk.delta
                     live.update(output_text)
 
