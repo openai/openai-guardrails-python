@@ -16,6 +16,21 @@ from .types import GuardrailMetrics, ResultsReporter, SampleResult
 logger = logging.getLogger(__name__)
 
 
+def _create_run_dir(output_dir: Path) -> Path:
+    """Reserve a fresh directory even when concurrent saves share a timestamp."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    base_name = f"eval_run_{datetime.now():%Y%m%d_%H%M%S}"
+    run_dir = output_dir / base_name
+    suffix = 0
+    while True:
+        try:
+            run_dir.mkdir()
+            return run_dir
+        except FileExistsError:
+            suffix += 1
+            run_dir = output_dir / f"{base_name}_{suffix}"
+
+
 class JsonResultsReporter(ResultsReporter):
     """Reports evaluation results in JSON format."""
 
@@ -42,9 +57,7 @@ class JsonResultsReporter(ResultsReporter):
             raise ValueError("Cannot save empty metrics dictionary")
 
         try:
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            run_dir = output_dir / f"eval_run_{timestamp}"
-            run_dir.mkdir(parents=True, exist_ok=True)
+            run_dir = _create_run_dir(output_dir)
 
             # Save per-sample results
             results_file = run_dir / "eval_results.jsonl"
@@ -88,9 +101,7 @@ class JsonResultsReporter(ResultsReporter):
             raise ValueError("Cannot save empty metrics dictionary")
 
         try:
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            run_dir = output_dir / f"eval_run_{timestamp}"
-            run_dir.mkdir(parents=True, exist_ok=True)
+            run_dir = _create_run_dir(output_dir)
 
             # Save per-stage results
             for stage, results in all_results.items():
