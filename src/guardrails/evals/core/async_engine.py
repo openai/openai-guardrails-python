@@ -14,8 +14,10 @@ from typing import Any
 from tqdm import tqdm
 
 from guardrails import GuardrailsAsyncOpenAI, run_guardrails
+from guardrails.checks.text.llm_base import LLMConfig
+from guardrails.runtime import ConfiguredGuardrail
 from guardrails.spec import GuardrailSpec
-from guardrails.types import GuardrailResult
+from guardrails.types import GuardrailLLMContextProto, GuardrailResult
 from guardrails.utils.conversation import normalize_conversation
 
 from .types import Context, RunEngine, Sample, SampleResult
@@ -217,6 +219,20 @@ def _annotate_incremental_result(
         info["trigger_message"] = message
 
 
+class _SingleTurnGuardrail(ConfiguredGuardrail[GuardrailLLMContextProto, str, LLMConfig]):
+    """Supply the current turn only to checks that read text instead of history."""
+
+    async def run(self, ctx: GuardrailLLMContextProto, data: str) -> GuardrailResult:
+        history = ctx.get_conversation_history()
+        if history:
+            turn = history[-1]
+            if turn.get("type") == "function_call":
+                data = turn.get("arguments", "")
+            else:
+                data = turn.get("output", turn.get("content", ""))
+        return await super().run(ctx, data)
+
+
 async def _run_incremental_guardrails(
     client: GuardrailsAsyncOpenAI,
     conversation_history: list[dict[str, Any]],
@@ -232,7 +248,13 @@ async def _run_incremental_guardrails(
     """
     # The output stage returns text/plain results in dispatch order. A custom
     # result need not include a guardrail name, so track each configured slot.
-    pending = {i: g for i, g in enumerate(client.guardrails["output"]) if g.definition.media_type == "text/plain"}
+    pending = {}
+    for i, guardrail in enumerate(client.guardrails["output"]):
+        if guardrail.definition.media_type != "text/plain":
+            continue
+        if isinstance(guardrail.config, LLMConfig) and guardrail.config.max_turns == 1:
+            guardrail = _SingleTurnGuardrail(guardrail.definition, guardrail.config)
+        pending[i] = guardrail
     latest_results: dict[int, GuardrailResult] = {}
 
     for turn_index, message in enumerate(conversation_history):

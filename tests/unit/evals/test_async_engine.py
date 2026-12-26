@@ -32,7 +32,7 @@ class _FakeClient:
     """Minimal stub mimicking GuardrailsAsyncOpenAI for testing."""
 
     def __init__(self, results_sequence: list[list[GuardrailResult]], histories: list[list[Any]]) -> None:
-        self.guardrails = {"output": [SimpleNamespace(definition=SimpleNamespace(media_type="text/plain"))]}
+        self.guardrails = {"output": [SimpleNamespace(definition=SimpleNamespace(media_type="text/plain"), config=None)]}
         self._results_sequence = results_sequence
         self._histories = histories
         self._call_index = 0
