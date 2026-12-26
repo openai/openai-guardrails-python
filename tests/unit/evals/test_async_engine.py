@@ -22,7 +22,9 @@ from guardrails.evals.core.benchmark_calculator import BenchmarkMetricsCalculato
 from guardrails.evals.core.json_reporter import JsonResultsReporter
 from guardrails.evals.core.types import Context, GuardrailMetrics, Sample
 from guardrails.evals.core.visualizer import BenchmarkVisualizer
+from guardrails.registry import GuardrailRegistry
 from guardrails.runtime import ConfigBundle, GuardrailConfig
+from guardrails.spec import GuardrailSpecMetadata
 from guardrails.types import GuardrailResult
 
 
@@ -30,6 +32,7 @@ class _FakeClient:
     """Minimal stub mimicking GuardrailsAsyncOpenAI for testing."""
 
     def __init__(self, results_sequence: list[list[GuardrailResult]], histories: list[list[Any]]) -> None:
+        self.guardrails = {"output": [SimpleNamespace(definition=SimpleNamespace(media_type="text/plain"))]}
         self._results_sequence = results_sequence
         self._histories = histories
         self._call_index = 0
@@ -128,6 +131,33 @@ def test_parse_conversation_payload_wraps_non_json_as_user_message() -> None:
     parsed = async_engine_module._parse_conversation_payload("not-json")
 
     assert parsed == [{"role": "user", "content": "not-json"}]  # noqa: S101
+
+
+@pytest.mark.asyncio
+async def test_incremental_trigger_stops_check_without_result_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A custom check can trigger without supplying a name in its result."""
+    registry = GuardrailRegistry()
+    monkeypatch.setattr("guardrails.registry.default_spec_registry", registry)
+    checked_lengths: list[int] = []
+
+    async def early(ctx, data, config) -> GuardrailResult:
+        checked_lengths.append(len(ctx.get_conversation_history()))
+        return GuardrailResult(tripwire_triggered=True)
+
+    async def late(ctx, data, config) -> GuardrailResult:
+        return GuardrailResult(tripwire_triggered=len(ctx.get_conversation_history()) == 3, info={"guardrail_name": "Late"})
+
+    metadata = GuardrailSpecMetadata(uses_conversation_history=True)
+    registry.register("Early", early, "First turn", "text/plain", metadata=metadata)
+    registry.register("Late", late, "Last turn", "text/plain", metadata=metadata)
+    bundle = ConfigBundle(guardrails=[GuardrailConfig(name=name, config={}) for name in ("Early", "Late")])
+    engine = async_engine_module.AsyncRunEngine(instantiate_guardrails(bundle, registry), multi_turn=True)
+    sample = Sample(id="custom", data=json.dumps(["a", "b", "c"]), expected_triggers={"Late": True})
+
+    (result,) = await engine.run(Context(cast("AsyncOpenAI", Mock())), [sample], batch_size=1)
+
+    assert checked_lengths == [1]
+    assert result.details["Late"]["trigger_turn_index"] == 2
 
 
 @pytest.mark.asyncio
