@@ -14,9 +14,10 @@ import json
 import logging
 from collections.abc import Callable
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from agents import ToolInputGuardrail, ToolOutputGuardrail
@@ -41,8 +42,15 @@ _agent_conversation: ContextVar[tuple[dict[str, Any], ...] | None] = ContextVar(
 _AGENT_RUNNER_PATCHED = False
 
 
+def _snapshot_agent_input(agent: Any, data: Any) -> Any:
+    """Keep nested messages stable while configured input checks run."""
+    if isinstance(data, list) and any(getattr(check.guardrail_function, "_guardrails_managed", False) is True for check in agent.input_guardrails):
+        return deepcopy(data)
+    return data
+
+
 def _ensure_agent_runner_patch() -> None:
-    """Patch AgentRunner.run once so sessions are exposed via ContextVars."""
+    """Capture inputs at runner entry and expose non-streamed sessions via ContextVars."""
     global _AGENT_RUNNER_PATCHED
     if _AGENT_RUNNER_PATCHED:
         return
@@ -53,8 +61,13 @@ def _ensure_agent_runner_patch() -> None:
         return
 
     original_run = AgentRunner.run
+    original_run_streamed = AgentRunner.run_streamed
+
+    def _patched_run_streamed(self, starting_agent, input, **kwargs):
+        return original_run_streamed(self, starting_agent, _snapshot_agent_input(starting_agent, input), **kwargs)
 
     async def _patched_run(self, starting_agent, input, **kwargs):
+        input = _snapshot_agent_input(starting_agent, input)
         session = kwargs.get("session")
         fallback_history: list[dict[str, Any]] | None = None
         if session is None:
@@ -71,6 +84,7 @@ def _ensure_agent_runner_patch() -> None:
 
     # Preserve the SDK call signature through the forwarding wrapper.
     AgentRunner.run = _patched_run  # type: ignore[method-assign]
+    AgentRunner.run_streamed = _patched_run_streamed  # type: ignore[method-assign]
     _AGENT_RUNNER_PATCHED = True
 
 
@@ -147,20 +161,38 @@ def _separate_tool_level_from_agent_level(guardrails: list[Any]) -> tuple[list[A
     return tool_level, agent_level
 
 
-def _attach_guardrail_to_tools(tools: list[Any], guardrail: object, guardrail_type: str) -> None:
-    """Attach a guardrail to all tools in the list.
+@dataclass(frozen=True)
+class _ToolCheck:
+    """Route one SDK result to the corresponding check on the executing agent."""
 
-    Args:
-        tools: List of tool objects to attach the guardrail to
-        guardrail: The guardrail function to attach
-        guardrail_type: Either "input" or "output" to determine which list to append to
-    """
-    attr_name = "tool_input_guardrails" if guardrail_type == "input" else "tool_output_guardrails"
+    stage: str
+    index: int
 
-    for tool in tools:
-        if not hasattr(tool, attr_name) or getattr(tool, attr_name) is None:
-            setattr(tool, attr_name, [])
-        getattr(tool, attr_name).append(guardrail)
+    async def __call__(self, data: Any) -> Any:
+        from agents import ToolGuardrailFunctionOutput
+
+        checks = getattr(data.agent, "_guardrails_tool_checks", {}).get(self.stage, ())
+        if self.index >= len(checks):
+            # Another agent sharing this tool registered more checks for this stage.
+            return ToolGuardrailFunctionOutput(output_info=None)
+        return await checks[self.index].run(data)
+
+
+def _attach_tool_checks(existing: list[Any] | None, stage: str, count: int) -> list[Any] | None:
+    """Install each position once, without retaining an agent or its clients on the tool."""
+    from agents import tool_input_guardrail, tool_output_guardrail
+
+    decorate = tool_input_guardrail if stage == "input" else tool_output_guardrail
+    # Callers may add checks through the list they passed to @function_tool.
+    if not count:
+        return existing
+    if existing is None:
+        existing = []
+    for index in range(count):
+        check = decorate(_ToolCheck(stage, index), name=f"tool_{stage}_gr")
+        if check not in existing:
+            existing.append(check)
+    return existing
 
 
 def _create_default_tool_context() -> Any:
@@ -293,9 +325,9 @@ def _create_tool_guardrail(
 
             except Exception as e:
                 if raise_guardrail_errors:
-                    return ToolGuardrailFunctionOutput.raise_exception(output_info={"error": f"{guardrail_name} check error: {str(e)}"})
+                    return ToolGuardrailFunctionOutput.raise_exception(output_info={"error": f"{guardrail_name} check error ({type(e).__name__})"})
                 else:
-                    logger.warning(f"{guardrail_name} check error (treating as safe): {e}")
+                    logger.warning("%s check skipped (%s)", guardrail_name, type(e).__name__)
                     return ToolGuardrailFunctionOutput(output_info=f"{guardrail_name} check skipped due to error")
 
         return tool_input_gr
@@ -351,9 +383,9 @@ def _create_tool_guardrail(
 
             except Exception as e:
                 if raise_guardrail_errors:
-                    return ToolGuardrailFunctionOutput.raise_exception(output_info={"error": f"{guardrail_name} check error: {str(e)}"})
+                    return ToolGuardrailFunctionOutput.raise_exception(output_info={"error": f"{guardrail_name} check error ({type(e).__name__})"})
                 else:
-                    logger.warning(f"{guardrail_name} check error (treating as safe): {e}")
+                    logger.warning("%s check skipped (%s)", guardrail_name, type(e).__name__)
                     return ToolGuardrailFunctionOutput(output_info=f"{guardrail_name} check skipped due to error")
 
         return tool_output_gr
@@ -423,7 +455,7 @@ def _extract_text_from_input(input_data: Any) -> str:
 
 
 def _create_agents_guardrails_from_config(
-    config: str | Path | dict[str, Any], stages: list[str], guardrail_type: str = "input", context: Any = None, raise_guardrail_errors: bool = False
+    config: str | Path | dict[str, Any], stages: list[str], guardrail_type: str = "input", context: Any = None, raise_guardrail_errors: bool = True
 ) -> list[Any]:
     """Create agent-level guardrail functions from a pipeline configuration.
 
@@ -435,8 +467,8 @@ def _create_agents_guardrails_from_config(
         stages: List of pipeline stages to include ("pre_flight", "input", "output")
         guardrail_type: Type of guardrail for Agents SDK ("input" or "output")
         context: Optional context for guardrail execution (creates default if None)
-        raise_guardrail_errors: If True, raise exceptions when guardrails fail to execute.
-            If False (default), treat guardrail errors as safe and continue execution.
+        raise_guardrail_errors: Raise execution errors by default.
+            Set False to allow execution to continue if a check fails.
 
     Returns:
         List of guardrail functions (one per individual guardrail) ready for Agents SDK
@@ -562,7 +594,9 @@ def _create_agents_guardrails_from_config(
 
         # Decorate with the appropriate guardrail decorator
         if guardrail_type == "input":
-            guardrail_func = input_guardrail(guardrail_func)
+            # The runner is shared with SDK agents that have their own input checks.
+            cast(Any, guardrail_func)._guardrails_managed = True
+            guardrail_func = input_guardrail(guardrail_func, run_in_parallel=False)
         else:
             guardrail_func = output_guardrail(guardrail_func)
 
@@ -577,8 +611,10 @@ class GuardrailAgent:
     This class acts as a factory that creates a regular Agents SDK Agent instance
     with guardrails automatically configured from a pipeline configuration.
 
-    Prompt Injection Detection guardrails are applied at the tool level (before and
-    after each tool call), while other guardrails run at the agent level.
+    Prompt Injection Detection checks run on function tools. Shared tools keep
+    their live SDK approval and enablement settings. Each check uses the executing
+    agent's policy. Other agents sharing the tool may receive a no-op guardrail
+    result with ``output_info=None`` for a check they did not configure.
 
     When you supply an Agents Session via ``Runner.run(..., session=...)`` the
     guardrails automatically read the persisted conversation history. Without a
@@ -613,7 +649,7 @@ class GuardrailAgent:
         config: str | Path | dict[str, Any],
         name: str,
         instructions: str | Callable[[Any, Any], Any] | None = None,
-        raise_guardrail_errors: bool = False,
+        raise_guardrail_errors: bool = True,
         block_on_tool_violations: bool = False,
         **agent_kwargs: Any,
     ) -> Any:  # Returns agents.Agent
@@ -623,7 +659,7 @@ class GuardrailAgent:
         1. Loads the pipeline configuration
         2. Separates tool-level from agent-level guardrails
         3. Applies agent-level guardrails as input/output guardrails
-        4. Applies tool-level guardrails (e.g., Prompt Injection Detection) to all tools:
+        4. Applies tool-level guardrails (e.g., Prompt Injection Detection) to function tools:
            - pre_flight + input stages → tool_input_guardrail (before tool execution)
            - output stage → tool_output_guardrail (after tool execution)
         5. Returns a regular Agent instance ready for use with Runner.run()
@@ -634,8 +670,8 @@ class GuardrailAgent:
             instructions: Agent instructions. Can be a string, a callable that dynamically
                 generates instructions, or None. If a callable, it will receive the context
                 and agent instance and must return a string.
-            raise_guardrail_errors: If True, raise exceptions when guardrails fail to execute.
-                If False (default), treat guardrail errors as safe and continue execution.
+            raise_guardrail_errors: Raise execution errors by default.
+                Set False to allow execution to continue if a check fails.
             block_on_tool_violations: If True, tool guardrail violations raise exceptions (halt execution).
                 If False (default), violations use reject_content (agent can continue and explain).
                 Note: Agent-level input/output guardrails always block regardless of this setting.
@@ -722,29 +758,29 @@ class GuardrailAgent:
         # - pre_flight + input stages → tool_input_guardrail (checks BEFORE tool execution)
         # - output stage → tool_output_guardrail (checks AFTER tool execution)
         if tools and (preflight_tool or input_tool or output_tool):
+            from agents import FunctionTool
+
             context = _create_default_tool_context()
 
-            # pre_flight + input stages → tool_input_guardrail
-            for guardrail in preflight_tool + input_tool:
-                tool_input_gr = _create_tool_guardrail(
-                    guardrail=guardrail,
-                    guardrail_type="input",
-                    context=context,
-                    raise_guardrail_errors=raise_guardrail_errors,
-                    block_on_violations=block_on_tool_violations,
-                )
-                _attach_guardrail_to_tools(tools, tool_input_gr, "input")
+            def tool_checks(checks: list[Any], kind: str) -> tuple[Any, ...]:
+                return tuple(_create_tool_guardrail(check, kind, context, raise_guardrail_errors, block_on_tool_violations) for check in checks)
 
-            # output stage → tool_output_guardrail
-            for guardrail in output_tool:
-                tool_output_gr = _create_tool_guardrail(
-                    guardrail=guardrail,
-                    guardrail_type="output",
-                    context=context,
-                    raise_guardrail_errors=raise_guardrail_errors,
-                    block_on_violations=block_on_tool_violations,
-                )
-                _attach_guardrail_to_tools(tools, tool_output_gr, "output")
+            # Agent.clone() uses dataclasses.replace. A class attribute keeps the policy
+            # on this agent and its clones without copying live SDK tools or approval rules.
+            class _AgentWithToolChecks(Agent[Any]):
+                _guardrails_tool_checks = {
+                    "input": tool_checks(preflight_tool + input_tool, "input"),
+                    "output": tool_checks(output_tool, "output"),
+                }
 
-        # Create and return a regular Agent instance with guardrails configured
+            agent = _AgentWithToolChecks(
+                name=name, instructions=instructions, input_guardrails=input_guardrails, output_guardrails=output_guardrails, **agent_kwargs
+            )
+            checks = agent._guardrails_tool_checks
+            for tool in tools:
+                if isinstance(tool, FunctionTool):
+                    tool.tool_input_guardrails = _attach_tool_checks(tool.tool_input_guardrails, "input", len(checks["input"]))
+                    tool.tool_output_guardrails = _attach_tool_checks(tool.tool_output_guardrails, "output", len(checks["output"]))
+            return agent
+
         return Agent(name=name, instructions=instructions, input_guardrails=input_guardrails, output_guardrails=output_guardrails, **agent_kwargs)

@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any, cast
 
 from ._base_client import GuardrailsResponse
-from .exceptions import GuardrailTripwireTriggered
 from .types import GuardrailResult
 from .utils.conversation import merge_conversation_with_items
 
@@ -62,9 +62,10 @@ class StreamingMixin:
                             conversation_history=history,
                             suppress_tripwire=suppress_tripwire,
                         )
-                    except GuardrailTripwireTriggered:
-                        # Clear accumulated output and re-raise
-                        accumulated_text = ""
+                    except BaseException:
+                        # An interrupted check leaves the SDK stream open. Preserve the check error.
+                        with suppress(Exception):
+                            await llm_stream.close()
                         raise
 
             # Yield chunk with guardrail results
@@ -119,9 +120,9 @@ class StreamingMixin:
                             conversation_history=history,
                             suppress_tripwire=suppress_tripwire,
                         )
-                    except GuardrailTripwireTriggered:
-                        # Clear accumulated output and re-raise
-                        accumulated_text = ""
+                    except BaseException:
+                        with suppress(Exception):
+                            llm_stream.close()
                         raise
 
             # Yield chunk with guardrail results

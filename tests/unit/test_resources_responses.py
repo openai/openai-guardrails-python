@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from guardrails.client import GuardrailsAsyncOpenAI, GuardrailsOpenAI
 
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
@@ -261,35 +261,10 @@ def _messages() -> list[dict[str, str]]:
     ]
 
 
-def _inline_executor(monkeypatch: pytest.MonkeyPatch) -> None:
-    class _InlineExecutor:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            _ = (args, kwargs)
-
-        def __enter__(self) -> _InlineExecutor:
-            return self
-
-        def __exit__(self, exc_type, exc, tb) -> Literal[False]:
-            return False
-
-        def submit(self, fn, *args, **kwargs):
-            class _ImmediateFuture:
-                def __init__(self) -> None:
-                    self._result = fn(*args, **kwargs)
-
-                def result(self) -> Any:
-                    return self._result
-
-            return _ImmediateFuture()
-
-    monkeypatch.setattr("guardrails.resources.responses.responses.ThreadPoolExecutor", _InlineExecutor)
-
-
-def test_responses_create_runs_guardrails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_responses_create_runs_guardrails() -> None:
     """Responses.create should apply guardrails and forward modified input."""
     client = _SyncResponsesClient()
     responses = Responses(cast("GuardrailsOpenAI", client))
-    _inline_executor(monkeypatch)
 
     result = responses.create(input=_messages(), model="gpt-test", safety_identifier="user-1")
 
@@ -301,11 +276,10 @@ def test_responses_create_runs_guardrails(monkeypatch: pytest.MonkeyPatch) -> No
     assert client.create_calls[0]["input"][0]["content"] == "modified"  # noqa: S101
 
 
-def test_responses_create_stream_returns_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_responses_create_stream_returns_stream() -> None:
     """Streaming mode should call _stream_with_guardrails_sync."""
     client = _SyncResponsesClient()
     responses = Responses(cast("GuardrailsOpenAI", client))
-    _inline_executor(monkeypatch)
 
     result = responses.create(input=_messages(), model="gpt-test", stream=True, suppress_tripwire=True)
 
@@ -316,11 +290,10 @@ def test_responses_create_stream_returns_stream(monkeypatch: pytest.MonkeyPatch)
     assert stream_call["history"] == [{"role": "user", "content": "modified"}]  # noqa: S101
 
 
-def test_responses_create_merges_previous_history(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_responses_create_merges_previous_history() -> None:
     """Responses.create should merge stored conversation history when provided."""
     client = _SyncResponsesClient()
     responses = Responses(cast("GuardrailsOpenAI", client))
-    _inline_executor(monkeypatch)
 
     previous_turn = [
         {"role": "user", "content": "old question"},
@@ -337,11 +310,10 @@ def test_responses_create_merges_previous_history(monkeypatch: pytest.MonkeyPatc
     assert client.create_calls[0]["previous_response_id"] == "resp-prev"  # noqa: S101
 
 
-def test_responses_parse_runs_guardrails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_responses_parse_runs_guardrails() -> None:
     """Responses.parse should run guardrails and pass modified input."""
     client = _SyncResponsesClient()
     responses = Responses(cast("GuardrailsOpenAI", client))
-    _inline_executor(monkeypatch)
 
     class _Schema(BaseModel):
         text: str
@@ -356,11 +328,10 @@ def test_responses_parse_runs_guardrails(monkeypatch: pytest.MonkeyPatch) -> Non
     assert client.handle_calls[0]["history"] == [{"role": "user", "content": "modified"}]  # noqa: S101
 
 
-def test_responses_parse_merges_previous_history(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_responses_parse_merges_previous_history() -> None:
     """Responses.parse should include stored conversation history."""
     client = _SyncResponsesClient()
     responses = Responses(cast("GuardrailsOpenAI", client))
-    _inline_executor(monkeypatch)
 
     previous_turn = [
         {"role": "user", "content": "first step"},

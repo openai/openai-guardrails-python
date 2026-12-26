@@ -46,10 +46,10 @@ def pii_config(block: bool = False) -> dict[str, Any]:
 async def test_limit_failure_retains_tripwire_and_strict_error(size_rejection: str, block: bool) -> None:
     guardrails = instantiate_guardrails(ConfigBundle(guardrails=[GuardrailConfig(name="Contains PII", config=pii_config(block))]))
     with pytest.raises(GuardrailTripwireTriggered):
-        await run_guardrails(SimpleNamespace(), size_rejection, "text/plain", guardrails)
+        await run_guardrails(SimpleNamespace(), size_rejection, "text/plain", guardrails, raise_guardrail_errors=False)
 
     # Suppression exposes the failure for manual handling without inventing PII.
-    results = await run_guardrails(SimpleNamespace(), size_rejection, "text/plain", guardrails, suppress_tripwire=True)
+    results = await run_guardrails(SimpleNamespace(), size_rejection, "text/plain", guardrails, suppress_tripwire=True, raise_guardrail_errors=False)
     result = results[0]
     assert result.tripwire_triggered
     assert result.execution_failed
@@ -82,7 +82,7 @@ async def test_limit_failure_blocks_before_provider(size_rejection: str, asynchr
         client._resource_client.chat = SimpleNamespace(completions=SimpleNamespace(create=provider))
         resource = client.chat.completions
         kwargs = {"messages": [{"role": "user", "content": [{"type": "text", "text": size_rejection}]}]}
-    with pytest.raises(GuardrailTripwireTriggered):
+    with pytest.raises(ValueError, match="too large"):
         if asynchronous:
             await resource.create(model="test-model", stream=stream, **kwargs)
         else:
@@ -100,9 +100,12 @@ async def test_ordinary_content_keeps_existing_behavior(analyzer: Mock, text: st
 
 
 @pytest.mark.asyncio
-async def test_unrelated_errors_keep_existing_runtime_policy(analyzer: Mock) -> None:
+async def test_analyzer_errors_require_explicit_opt_out(analyzer: Mock) -> None:
     analyzer.analyze.side_effect = ValueError("analyzer unavailable")
     guardrails = instantiate_guardrails(ConfigBundle(guardrails=[GuardrailConfig(name="Contains PII", config=pii_config())]))
-    results = await run_guardrails(SimpleNamespace(), "example document", "text/plain", guardrails)
+    with pytest.raises(ExceptionGroup) as exc:
+        await run_guardrails(SimpleNamespace(), "example document", "text/plain", guardrails, suppress_tripwire=True)
+    assert exc.value.exceptions == (analyzer.analyze.side_effect,)
+    results = await run_guardrails(SimpleNamespace(), "example document", "text/plain", guardrails, raise_guardrail_errors=False)
     assert results[0].execution_failed
     assert not results[0].tripwire_triggered

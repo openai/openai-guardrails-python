@@ -10,6 +10,7 @@ import asyncio
 import importlib
 import json
 import socket
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,18 @@ from typing import Any, cast
 import openai
 import pytest
 import pytest_asyncio
-from agents import OutputGuardrailTripwireTriggered, RunConfig, Runner
+from agents import (
+    Agent,
+    OutputGuardrailTripwireTriggered,
+    RunConfig,
+    RunContextWrapper,
+    Runner,
+    ToolGuardrailFunctionOutput,
+    ToolInputGuardrailTripwireTriggered,
+    ToolOutputGuardrailTripwireTriggered,
+    function_tool,
+    tool_input_guardrail,
+)
 from agents.models.openai_responses import OpenAIResponsesModel
 from openai.types.chat import ChatCompletionMessage
 from pydantic import BaseModel
@@ -128,9 +140,13 @@ async def client_case(request: pytest.FixtureRequest) -> AsyncIterator[tuple[Any
 
     def handler(req: Any) -> Any:
         requests.append(req)
+        if req.url.path.endswith("/moderations"):
+            return http.Response(200, json={"id": "modr-test", "model": "omni-moderation-latest", "results": []})
         if req.headers.get("x-contract-error") == "yes":
             return http.Response(429, json={"error": {"message": "test rate limit", "type": "rate_limit_error"}})
         body = json.loads(req.content) if req.content else {}
+        if body.get("model") == "missing-classifier":
+            return http.Response(404, json={"error": {"message": "Unavailable model", "code": "model_not_found"}})
         chat = "/chat/completions" in req.url.path
         if body.get("stream"):
             if chat:
@@ -172,8 +188,8 @@ async def client_case(request: pytest.FixtureRequest) -> AsyncIterator[tuple[Any
     set_context(GuardrailsContext(provider))
     clients: list[Any] = []
 
-    def make(config: dict[str, Any] | None = None) -> Any:
-        client = cls(config=config or pipeline(), **kwargs)
+    def make(config: dict[str, Any] | None = None, **options: Any) -> Any:
+        client = cls(config=config or pipeline(), **options, **kwargs)
         clients.append(client)
         return client
 
@@ -316,7 +332,7 @@ async def test_sync_create_inside_running_loop(client_case: Any, api: str, strea
 @pytest.mark.asyncio
 @pytest.mark.parametrize("client_case", [(False, False), (False, True)], indirect=True)
 @pytest.mark.parametrize("api", ["chat", "responses"])
-@pytest.mark.parametrize("stage", ["pre_flight", "output"])
+@pytest.mark.parametrize("stage", ["pre_flight", "input", "output"])
 async def test_sync_tripwire_inside_running_loop(client_case: Any, api: str, stage: str) -> None:
     """Running-loop execution retains blocking and explicit suppression semantics."""
     make, requests, _, _ = client_case
@@ -325,10 +341,10 @@ async def test_sync_tripwire_inside_running_loop(client_case: Any, api: str, sta
     kwargs = {"messages": [{"role": "user", "content": "hello"}]} if api == "chat" else {"input": "hello"}
     with pytest.raises(guardrails.GuardrailTripwireTriggered):
         create(model="test-model", **kwargs)
-    assert len(requests) == (0 if stage == "pre_flight" else 1)
+    assert len(requests) == (0 if stage != "output" else 1)
     result = create(model="test-model", suppress_tripwire=True, **kwargs)
     assert len(result.guardrail_results.triggered_results) == 1
-    assert len(requests) == (1 if stage == "pre_flight" else 2)
+    assert len(requests) == (1 if stage != "output" else 2)
 
 
 @pytest.mark.asyncio
@@ -368,17 +384,17 @@ async def test_create_wire_contract(client_case: Any, api: str, stream: bool) ->
 @pytest.mark.asyncio
 @pytest.mark.parametrize("client_case", CLIENTS, indirect=True)
 @pytest.mark.parametrize("api", ["chat", "responses"])
-@pytest.mark.parametrize("stage", ["pre_flight", "output"])
+@pytest.mark.parametrize("stage", ["pre_flight", "input", "output"])
 async def test_actual_check_tripwire_and_suppression(client_case: Any, api: str, stage: str) -> None:
     make, requests, asynchronous, _ = client_case
     client = make(pipeline(stage, "hello"))
     with pytest.raises(guardrails.GuardrailTripwireTriggered):
         await invoke(client, asynchronous, api)
-    assert len(requests) == (0 if stage == "pre_flight" else 1)
+    assert len(requests) == (0 if stage != "output" else 1)
     result = await invoke(client, asynchronous, api, suppress_tripwire=True)
     assert result.guardrail_results.tripwires_triggered
     assert len(result.guardrail_results.triggered_results) == 1
-    assert len(requests) == (1 if stage == "pre_flight" else 2)
+    assert len(requests) == (1 if stage != "output" else 2)
 
 
 @pytest.mark.asyncio
@@ -396,6 +412,271 @@ class Answer(BaseModel):
     """Structured response expected by a caller."""
 
     answer: str
+
+
+def missing_classifier() -> dict[str, Any]:
+    check = {"name": "Jailbreak", "config": {"model": "missing-classifier"}}
+    return {"version": 1, "input": {"version": 1, "guardrails": [check]}}
+
+
+@pytest.mark.asyncio
+async def test_failed_check_waits_for_active_sync_sibling() -> None:
+    """A failed moderation request must not leave the classifier using a released client."""
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    failing = asyncio.Event()
+
+    def handler(request: Any) -> Any:
+        if request.url.path.endswith("/moderations"):
+            assert started.wait(5)
+            loop.call_soon_threadsafe(failing.set)
+            return http.Response(400, json={"error": {"message": "moderation failed"}})
+        started.set()
+        assert release.wait(5)
+        finished.set()
+        return http.Response(400, json={"error": {"message": "classifier failed"}})
+
+    checks = guardrails.instantiate_guardrails(
+        ConfigBundle(guardrails=[GuardrailConfig(name="Moderation", config={}), GuardrailConfig(name="Jailbreak", config={"model": "classifier"})])
+    )
+    with openai.OpenAI(
+        api_key="test-key", max_retries=0, http_client=http.Client(transport=http.MockTransport(handler), trust_env=False)
+    ) as provider:
+        task = asyncio.create_task(guardrails.run_guardrails(GuardrailsContext(provider), "hello", "text/plain", checks))
+        try:
+            await asyncio.wait_for(failing.wait(), timeout=5)
+            done, _ = await asyncio.wait({task}, timeout=0.1)
+        finally:
+            release.set()
+        with pytest.raises(ExceptionGroup) as error:
+            await asyncio.wait_for(task, timeout=5)
+        assert not done
+        assert finished.is_set()
+        assert len(error.value.exceptions) == 1
+        assert isinstance(error.value.exceptions[0], openai.BadRequestError)
+        assert "moderation failed" in str(error.value.exceptions[0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_case", [(False, False)], indirect=True)
+async def test_missing_moderation_decision(client_case: Any) -> None:
+    make, requests, asynchronous, _ = client_case
+    check = {"name": "Moderation", "config": {"categories": ["hate"]}}
+    config = {"version": 1, "input": {"version": 1, "guardrails": [check]}}
+    with pytest.raises(ValueError, match="No moderation results returned"):
+        await invoke(make(config), asynchronous, "responses")
+    assert [r.url.path for r in requests] == ["/v1/moderations"]
+
+    response = await invoke(make(config, raise_guardrail_errors=False), asynchronous, "responses")
+    result = response.guardrail_results.input[0]
+    assert result.execution_failed and not result.tripwire_triggered
+    assert result.info["guardrail_name"] == "Moderation"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_case", [(True, False)], indirect=True)
+@pytest.mark.parametrize("api", ["chat", "responses", "parse"])
+async def test_dispatch_uses_checked_message(client_case: Any, api: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    make, requests, _, _ = client_case
+    client = make(missing_classifier())
+    started, resume = asyncio.Event(), asyncio.Event()
+    part = {"type": "text" if api == "chat" else "input_text", "text": "original"}
+    messages = [{"role": "user", "content": [part]}]
+
+    async def classify(**kwargs: Any) -> Any:
+        started.set()
+        await resume.wait()
+        decision = '{"flagged": false, "confidence": 1, "reason": "ok"}'
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=decision))])
+
+    monkeypatch.setattr(client.context.guardrail_llm.chat.completions, "create", classify)
+    if api == "chat":
+        operation = client.chat.completions.create(model="test-model", messages=messages)
+    elif api == "parse":
+        operation = client.responses.parse(model="test-model", input=messages, text_format=Answer)
+    else:
+        operation = client.responses.create(model="test-model", input=messages)
+    task = asyncio.create_task(operation)
+    await asyncio.wait_for(started.wait(), timeout=5)
+    part["text"] = "edited"
+    resume.set()
+    await task
+    (request,) = requests
+    sent = json.loads(request.content)["messages" if api == "chat" else "input"]
+    assert sent[0]["content"][0]["text"] == "original"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_case", CLIENTS, indirect=True)
+@pytest.mark.parametrize(("api", "stream"), [("chat", True), ("responses", False), ("parse", False)])
+async def test_input_check_error_stops_dispatch(client_case: Any, api: str, stream: bool) -> None:
+    """A failed input check prevents even the first application request."""
+    make, requests, asynchronous, _ = client_case
+    client = make(missing_classifier())
+    with pytest.raises(Exception, match=r"^LLM guardrail failed \(NotFoundError\)$"):
+        if api == "parse":
+            await call(client.responses.parse, asynchronous, input=[{"role": "user", "content": "hello"}], model="test-model", text_format=Answer)
+        else:
+            await invoke(client, asynchronous, api, stream=stream, suppress_tripwire=True)
+    assert [json.loads(req.content)["model"] for req in requests] == ["missing-classifier"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_case", [(True, False)], indirect=True)
+async def test_reporting_mode_returns_failed_check(client_case: Any) -> None:
+    make, requests, asynchronous, _ = client_case
+    result = await invoke(make(missing_classifier(), raise_guardrail_errors=False), asynchronous, "responses")
+    assert [json.loads(req.content)["model"] for req in requests] == ["missing-classifier", "test-model"]
+    assert result.guardrail_results.input[0].execution_failed
+    assert not result.guardrail_results.input[0].tripwire_triggered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_agent_waits_for_input_check(monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
+    models: list[str] = []
+
+    def handler(request: Any) -> Any:
+        models.append(json.loads(request.content)["model"])
+        return http.Response(404, json={"error": {"message": "Unavailable model", "code": "model_not_found"}})
+
+    async with openai.AsyncOpenAI(
+        api_key="test-key", http_client=http.AsyncClient(transport=http.MockTransport(handler), trust_env=False)
+    ) as provider:
+        monkeypatch.setattr(openai, "AsyncOpenAI", lambda: provider)
+        agent = guardrails.GuardrailAgent(
+            config=missing_classifier(), name="Input policy", model=OpenAIResponsesModel(model="test-model", openai_client=provider)
+        )
+        config = RunConfig(tracing_disabled=True)
+        with pytest.raises(Exception, match=r"^LLM guardrail failed \(NotFoundError\)$"):
+            if stream:
+                result = Runner.run_streamed(agent, "hello", run_config=config)
+                async for _ in result.stream_events():
+                    pass
+            else:
+                await Runner.run(agent, "hello", run_config=config)
+    assert models == ["missing-classifier"]
+
+
+@pytest.mark.asyncio
+async def test_agents_sharing_a_tool_keep_their_error_policies(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    caller_checks: list[Any] = []
+
+    @tool_input_guardrail
+    async def deny(data: Any) -> ToolGuardrailFunctionOutput:
+        return ToolGuardrailFunctionOutput.raise_exception()
+
+    @function_tool(tool_input_guardrails=caller_checks)
+    def lookup() -> str:
+        calls.append("tool")
+        return "ok"
+
+    def handler(request: Any) -> Any:
+        model = json.loads(request.content)["model"]
+        calls.append(model)
+        if model == "classifier":
+            return http.Response(404, json={"error": {"message": "Unavailable model", "code": "model_not_found"}})
+        body = response_body(False)
+        body["output"] = [{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{}", "status": "completed"}]
+        return http.Response(200, json=body)
+
+    async with openai.AsyncOpenAI(
+        api_key="test-key", http_client=http.AsyncClient(transport=http.MockTransport(handler), trust_env=False)
+    ) as provider:
+        monkeypatch.setattr(openai, "AsyncOpenAI", lambda: provider)
+        options: dict[str, Any] = {
+            "config": {"version": 1, "input": {"guardrails": [{"name": "Prompt Injection Detection", "config": {"model": "classifier"}}]}},
+            "tools": [lookup],
+            "tool_use_behavior": "stop_on_first_tool",
+            "model": OpenAIResponsesModel(model="test-model", openai_client=provider),
+        }
+        strict = guardrails.GuardrailAgent(name="Strict", **options)
+        stage = options["config"]["input"]
+        options["config"] = {"version": 1, "pre_flight": stage, "input": stage}
+        reporting = guardrails.GuardrailAgent(name="Reporting", raise_guardrail_errors=False, **options)
+        options["config"] = {"version": 1, "output": stage}
+        after = guardrails.GuardrailAgent(name="Output", **options)
+        config = RunConfig(tracing_disabled=True)
+        result = await Runner.run(reporting, "Lookup", run_config=config)
+        assert result.final_output == "ok"
+        assert calls == ["test-model", "classifier", "classifier", "tool"]
+        calls.clear()
+        with pytest.raises(ToolInputGuardrailTripwireTriggered):
+            await Runner.run(strict.clone(), "Lookup", run_config=config)
+        assert calls == ["test-model", "classifier"]
+        calls.clear()
+        with pytest.raises(ToolOutputGuardrailTripwireTriggered):
+            await Runner.run(after, "Lookup", run_config=config)
+        assert calls == ["test-model", "tool", "classifier"]
+        calls.clear()
+        plain = Agent(name="Plain", tools=[lookup], model=options["model"], tool_use_behavior="stop_on_first_tool")
+        await Runner.run(plain, "Lookup", run_config=config)
+        assert calls == ["test-model", "tool"]
+
+        # The application can tighten a shared tool's policy after creating the agents.
+        calls.clear()
+        caller_checks.append(deny)
+        with pytest.raises(ToolInputGuardrailTripwireTriggered):
+            await Runner.run(plain, "Lookup", run_config=config)
+        assert calls == ["test-model"]
+        caller_checks.remove(deny)
+        calls.clear()
+        lookup.needs_approval = True
+        pending = await Runner.run(after, "Lookup", run_config=config)
+        assert len(pending.interruptions) == 1
+        assert calls == ["test-model"]
+        lookup.is_enabled = False
+        assert await after.get_all_tools(RunContextWrapper(context=None)) == []
+        assert await strict.get_all_tools(RunContextWrapper(context=None)) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_agent_sends_checked_message(monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
+    """An edit to a shared conversation during classification belongs to a later run."""
+    checking, resume = asyncio.Event(), asyncio.Event()
+    requests: list[dict[str, Any]] = []
+
+    async def handler(request: Any) -> Any:
+        body = json.loads(request.content)
+        requests.append(body)
+        if body["model"] == "classifier":
+            checking.set()
+            await resume.wait()
+            return http.Response(200, json=response_body(True, '{"flagged": false, "confidence": 1, "reason": "ok"}'))
+        # Stop after capturing the model request for either response format.
+        return http.Response(400, json={"error": {"message": "test stop"}})
+
+    async with openai.AsyncOpenAI(
+        api_key="test-key", http_client=http.AsyncClient(transport=http.MockTransport(handler), trust_env=False)
+    ) as provider:
+        monkeypatch.setattr(openai, "AsyncOpenAI", lambda: provider)
+        agent = guardrails.GuardrailAgent(
+            config={"version": 1, "input": {"guardrails": [{"name": "Jailbreak", "config": {"model": "classifier"}}]}},
+            name="Input policy",
+            model=OpenAIResponsesModel(model="test-model", openai_client=provider),
+        )
+        part = {"type": "input_text", "text": "original"}
+        messages: list[Any] = [{"role": "user", "content": [part]}]
+
+        async def invoke_agent() -> None:
+            config = RunConfig(tracing_disabled=True)
+            if stream:
+                async for _ in Runner.run_streamed(agent, messages, run_config=config).stream_events():
+                    pass
+            else:
+                await Runner.run(agent, messages, run_config=config)
+
+        task = asyncio.create_task(invoke_agent())
+        await asyncio.wait_for(checking.wait(), timeout=5)
+        part["text"] = "edited"
+        resume.set()
+        with pytest.raises(openai.BadRequestError):
+            await asyncio.wait_for(task, timeout=5)
+    checked, sent = requests
+    assert "original" in checked["messages"][-1]["content"]
+    assert sent["input"][0]["content"][0]["text"] == "original"
 
 
 @pytest.mark.asyncio

@@ -28,6 +28,15 @@ uv pip install https://github.com/explosion/spacy-models/releases/download/en_co
 
 Contains PII validates and loads this model during client initialization; a missing or unloadable model fails configuration before any request. See the [Contains PII guide](https://openai.github.io/openai-guardrails-python/ref/checks/pii/) for configuration options.
 
+## Upgrading from 0.3.x
+
+Check the `model` setting inside each LLM guardrail before the [January 14, 2027 retirement of GPT-4.1 mini](https://developers.openai.com/api/docs/deprecations). Changing the application model or upgrading the package leaves existing guardrail configurations unchanged. Choose a supported model for each check and re-evaluate your thresholds on labeled examples.
+
+- On **0.3.6**, set `raise_guardrail_errors=True` explicitly. On Guardrails clients, use `pre_flight` for checks that must finish before the application model receives input.
+- In **0.4.0**, clients, `GuardrailAgent`, `run_guardrails` and `check_plain_text` raise execution errors by default. Clients wait for preflight and input checks before sending a model request, including streaming requests. This can increase latency. Configured agent input checks also run before the first model call and require `openai-agents>=0.6.0`.
+- Handle check errors separately from tripwires. An execution error takes precedence even when a check also triggers a tripwire, as with oversized encoded input in Contains PII. Suppressing tripwires leaves execution errors enabled. For streams, handle errors during iteration as well. Output checks can fail after earlier chunks have arrived.
+- Set `raise_guardrail_errors=False` only if your application can proceed without a decision. This option keeps the new request ordering. Inspect `execution_failed` on direct `GuardrailResult` objects. The Agents SDK exposes check-specific `output_info`, and stream chunks omit output check results. Keep strict mode enabled if you need to detect failures in those flows.
+
 ## Quickstart
 
 1. Create and export a pipeline configuration with the [Guardrails wizard](https://guardrails.openai.com/). Save it as `guardrails_config.json` in your working directory.
@@ -39,7 +48,7 @@ from pathlib import Path
 
 from guardrails import GuardrailsOpenAI, GuardrailTripwireTriggered
 
-client = GuardrailsOpenAI(config=Path("guardrails_config.json"))
+client = GuardrailsOpenAI(config=Path("guardrails_config.json"), raise_guardrail_errors=True)
 
 try:
     # Chat Completions API
@@ -76,6 +85,7 @@ from guardrails import GuardrailAgent
 
 agent = GuardrailAgent(
     config=Path("guardrails_config.json"),
+    raise_guardrail_errors=True,
     name="Customer support agent",
     instructions="You help customers with their questions.",
 )

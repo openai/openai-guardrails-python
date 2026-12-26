@@ -404,6 +404,7 @@ class AsyncRunEngine(RunEngine):
             Evaluation result for the sample
         """
         try:
+            # Collect failures as results so one failed check cannot erase other decisions for the sample.
             # Detect if this sample requires conversation history by checking guardrail metadata
             # Check ALL guardrails, not just those in expected_triggers
             needs_conversation_history = any(
@@ -448,6 +449,7 @@ class AsyncRunEngine(RunEngine):
                         temp_client = GuardrailsAsyncOpenAI(
                             config=minimal_config,
                             api_key="fake-key-for-eval",
+                            raise_guardrail_errors=False,
                         )
                         # Keep the selected provider, authentication, and transport for analysis.
                         temp_client.context = context
@@ -475,6 +477,7 @@ class AsyncRunEngine(RunEngine):
                         # Non-conversation-aware guardrails expect plain text, not JSON
                         latest_user_content = _extract_latest_user_content(conversation_history)
                         non_conversation_results = await run_guardrails(
+                            raise_guardrail_errors=False,
                             ctx=context,
                             data=latest_user_content,
                             media_type="text/plain",
@@ -496,6 +499,7 @@ class AsyncRunEngine(RunEngine):
                     )
                     # Fall back to standard evaluation
                     results = await run_guardrails(
+                        raise_guardrail_errors=False,
                         ctx=context,
                         data=sample.data,
                         media_type="text/plain",
@@ -505,6 +509,7 @@ class AsyncRunEngine(RunEngine):
             else:
                 # Standard sample (no conversation history needed)
                 results = await run_guardrails(
+                    raise_guardrail_errors=False,
                     ctx=context,
                     data=sample.data,
                     media_type="text/plain",

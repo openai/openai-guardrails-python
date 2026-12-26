@@ -705,10 +705,10 @@ async def test_analysis_failure_respects_runtime_error_policy(strict: bool, fail
     guardrails = instantiate_guardrails(ConfigBundle(guardrails=[GuardrailConfig(name="Prompt Injection Detection", config={"model": "gpt-test"})]))
     if strict:
         with pytest.raises(type(failure)) as caught:
-            await run_guardrails(context, "{}", "text/plain", guardrails, raise_guardrail_errors=True, suppress_tripwire=True)
+            await run_guardrails(context, "{}", "text/plain", guardrails, suppress_tripwire=True)
         assert caught.value is failure
     else:
-        results = await run_guardrails(context, "{}", "text/plain", guardrails)
+        results = await run_guardrails(context, "{}", "text/plain", guardrails, raise_guardrail_errors=False)
         assert len(results) == 1
         assert results[0].tripwire_triggered is False
         assert results[0].execution_failed is True

@@ -8,35 +8,12 @@ if TYPE_CHECKING:
     from guardrails.client import GuardrailsAsyncOpenAI, GuardrailsOpenAI
 
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any
 
 import pytest
 
 from guardrails.resources.chat.chat import AsyncChatCompletions, ChatCompletions
 from guardrails.utils.conversation import normalize_conversation
-
-
-class _InlineExecutor:
-    """Minimal executor that runs submitted callables synchronously."""
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        _ = (args, kwargs)
-
-    def __enter__(self) -> _InlineExecutor:
-        return self
-
-    def __exit__(self, exc_type, exc, tb) -> Literal[False]:
-        return False
-
-    def submit(self, fn, *args, **kwargs):
-        class _ImmediateFuture:
-            def __init__(self) -> None:
-                self._result = fn(*args, **kwargs)
-
-            def result(self) -> Any:
-                return self._result
-
-        return _ImmediateFuture()
 
 
 class _SyncClient:
@@ -228,12 +205,10 @@ def _messages() -> list[dict[str, str]]:
     ]
 
 
-def test_chat_completions_create_invokes_guardrails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_chat_completions_create_invokes_guardrails() -> None:
     """ChatCompletions.create should run guardrails and forward modified messages."""
     client = _SyncClient()
     completions = ChatCompletions(cast("GuardrailsOpenAI", client))
-
-    monkeypatch.setattr("guardrails.resources.chat.chat.ThreadPoolExecutor", _InlineExecutor)
 
     result = completions.create(messages=_messages(), model="gpt-test", safety_identifier="user-1")
 
@@ -246,12 +221,10 @@ def test_chat_completions_create_invokes_guardrails(monkeypatch: pytest.MonkeyPa
     assert client.handle_calls[0]["preflight"] == ["preflight"]  # noqa: S101
 
 
-def test_chat_completions_stream_returns_streaming_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_chat_completions_stream_returns_streaming_wrapper() -> None:
     """Streaming mode should defer to _stream_with_guardrails_sync."""
     client = _SyncClient()
     completions = ChatCompletions(cast("GuardrailsOpenAI", client))
-
-    monkeypatch.setattr("guardrails.resources.chat.chat.ThreadPoolExecutor", _InlineExecutor)
 
     result = completions.create(messages=_messages(), model="gpt-test", stream=True, suppress_tripwire=True)
 

@@ -9,7 +9,7 @@ authors = [{ name = "OpenAI", email = "support@openai.com" }]
 dependencies = [
     "openai>=1.75.0",
     "pydantic>=2.11.3",
-    "openai-agents>=0.3.3",
+    "openai-agents>=0.6.0",
     "presidio-analyzer>=2.2.360",
     "spacy==3.8.21; python_version == '3.14'",
     "thinc>=8.3.12,<10.1.0",

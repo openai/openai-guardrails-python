@@ -32,12 +32,14 @@ Examples:
 from __future__ import annotations
 
 import asyncio
-import functools
 import inspect
 import json
 import logging
 import textwrap
+import threading
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
+from contextvars import copy_context
 from typing import TYPE_CHECKING, Any, TypeVar, overload
 
 from openai import AsyncOpenAI, OpenAI
@@ -308,11 +310,31 @@ async def _invoke_openai_callable(
     if inspect.iscoroutinefunction(method):
         return await method(*args, **kwargs)
 
-    loop = asyncio.get_running_loop()
-    result = await loop.run_in_executor(
-        None,
-        functools.partial(method, *args, **kwargs),
-    )
+    # Either the worker claims the call or cancellation prevents it from starting.
+    claimed = threading.Lock()
+
+    def call() -> Any:
+        if claimed.acquire(blocking=False):
+            return method(*args, **kwargs)
+        return None
+
+    worker = asyncio.get_running_loop().run_in_executor(None, copy_context().run, call)
+    try:
+        result = await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        if claimed.acquire(blocking=False):
+            worker.cancel()
+            raise
+        # Cancelling the waiter cannot interrupt a blocking SDK call or its retries.
+        # Keep the client alive until it settles, preserving the original failure.
+        while not worker.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.wait({worker})
+        if not worker.cancelled() and worker.exception() is None:
+            unused = worker.result()
+            if inspect.iscoroutine(unused):
+                unused.close()
+        raise
     if inspect.isawaitable(result):
         return await result
     return result
