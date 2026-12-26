@@ -108,6 +108,8 @@ results/
     └── run_summary.txt
 ```
 
+If the timestamped directory already exists, the reporter adds a numeric suffix (`_1`, `_2`, and so on) to keep each run separate.
+
 ### Benchmark Mode
 ```
 results/
