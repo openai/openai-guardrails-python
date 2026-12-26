@@ -91,7 +91,9 @@ guardrails-evals \
 
 ### Multi-turn limits
 
-Before starting a multi-turn run, the evaluator estimates the number of guardrail checks assuming no early stops. It rejects the whole run if either limit is exceeded. Each message and each inline tool call can add a turn. Conversation-aware guardrails run once per turn. Other guardrails run once per sample.
+Each conversation-aware guardrail runs once per turn until it triggers or the conversation ends. When one guardrail triggers, the evaluator saves its result and continues checking later turns with the remaining guardrails. Guardrails that do not use conversation history run once per sample.
+
+Before starting a multi-turn run, the evaluator estimates the number of guardrail checks assuming no early stops. It rejects the whole run if either limit is exceeded. Each message and each inline tool call can add a turn.
 
 The estimate includes all selected stages. Benchmarks repeat the selected stage for each model and add one single pass per latency sample per model. Batches and chunks share the run limit. For example, 100 conversations of 10 turns each, one conversation-aware guardrail and two models with 25 latency samples each require up to 2,050 checks.
 

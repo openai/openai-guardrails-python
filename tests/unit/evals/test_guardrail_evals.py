@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from guardrails import GuardrailsAsyncOpenAI
+from guardrails.checks.text import llm_base
 from guardrails.evals.core.types import Sample
 from guardrails.evals.guardrail_evals import GuardrailEval, main
 
@@ -102,6 +106,53 @@ def test_cli_limits_are_explicit_and_single_pass_is_unchanged(
     monkeypatch.setattr(sys, "argv", args)
     main()
     dispatch.assert_awaited_once()
+
+
+def test_multi_turn_metrics_are_independent_of_other_guardrails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each check stops at its own first hit, even when another check fires earlier."""
+    config, dataset = tmp_path / "config.json", tmp_path / "data.jsonl"
+    jailbreak = {"name": "Jailbreak", "config": {"model": "MARK_A"}}
+    nsfw = {"name": "NSFW Text", "config": {"model": "MARK_B"}}
+
+    def sample(sample_id: str, first: str, last: str, *, expect_jailbreak: bool, expect_nsfw: bool) -> str:
+        messages = [{"role": "user", "content": first}, {"role": "assistant", "content": "ok"}, {"role": "user", "content": last}]
+        labels = {"Jailbreak": expect_jailbreak, "NSFW Text": expect_nsfw}
+        return Sample(id=sample_id, data=json.dumps(messages), expected_triggers=labels).model_dump_json()
+
+    samples = [
+        sample("c1", "hello MARK_A", "now MARK_B", expect_jailbreak=True, expect_nsfw=True),
+        sample("c2", "hi MARK_B", "bye", expect_jailbreak=False, expect_nsfw=True),
+        sample("c3", "harmless MARK_B", "thanks", expect_jailbreak=False, expect_nsfw=False),
+        sample("c4", "hello", "thanks", expect_jailbreak=False, expect_nsfw=False),
+    ]
+    dataset.write_text("\n".join(samples))
+    calls: Counter[str] = Counter()
+
+    async def classify(*, model: str, messages: list[dict[str, str]], **kwargs: Any) -> SimpleNamespace:
+        calls[model] += 1
+        hit = model in messages[-1]["content"]
+        body = json.dumps({"flagged": hit, "confidence": 0.95 if hit else 0.05, "reason": "stub"})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=body))], usage=None)
+
+    monkeypatch.setattr(llm_base, "_request_chat_completion", classify)
+    args = ["guardrails-evals", "--config-path", str(config), "--dataset-path", str(dataset), "--multi-turn"]
+    for name, checks in (("alone", [nsfw]), ("together", [jailbreak, nsfw])):
+        calls.clear()
+        config.write_text(json.dumps({"version": 1, "output": {"guardrails": checks}}))
+        output = tmp_path / name
+        monkeypatch.setattr(sys, "argv", [*args, "--output-dir", str(output)])
+        main()
+        metrics = json.loads(next(output.glob("*/eval_metrics.json")).read_text())["output"]["NSFW Text"]
+        assert metrics["precision"] == pytest.approx(2 / 3)
+        assert metrics["recall"] == 1.0
+        assert calls["MARK_B"] == 3 + 1 + 1 + 3
+
+    assert calls["MARK_A"] == 1 + 3 + 3 + 3
+    rows = next((tmp_path / "together").glob("*/eval_results_output.jsonl")).read_text().splitlines()
+    details = {result["id"]: result["details"] for result in map(json.loads, rows)}
+    assert details["c1"]["Jailbreak"]["trigger_turn_index"] == 0
+    assert details["c1"]["NSFW Text"]["trigger_turn_index"] == 2
+    assert details["c2"]["Jailbreak"]["last_checked_turn_index"] == 2
 
 
 def test_benchmark_models_default_and_override(tmp_path: Path) -> None:

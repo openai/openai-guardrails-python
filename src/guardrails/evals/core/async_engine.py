@@ -15,6 +15,7 @@ from tqdm import tqdm
 
 from guardrails import GuardrailsAsyncOpenAI, run_guardrails
 from guardrails.spec import GuardrailSpec
+from guardrails.types import GuardrailResult
 from guardrails.utils.conversation import normalize_conversation
 
 from .types import Context, RunEngine, Sample, SampleResult
@@ -219,43 +220,42 @@ def _annotate_incremental_result(
 async def _run_incremental_guardrails(
     client: GuardrailsAsyncOpenAI,
     conversation_history: list[dict[str, Any]],
-) -> list[Any]:
-    """Run guardrails incrementally over a conversation history.
-
-    Processes the conversation turn-by-turn, checking for violations at each step.
-    Stops on the first turn that triggers any guardrail.
+) -> list[GuardrailResult]:
+    """Evaluate each guardrail until its first trigger or the end of the conversation.
 
     Args:
-        client: GuardrailsAsyncOpenAI client with configured guardrails
+        client: Temporary client for this sample. Triggered checks are removed from its output stage.
         conversation_history: Normalized conversation history (list of message dicts)
 
     Returns:
-        List of guardrail results from the triggering turn (or final turn if none triggered)
+        Each guardrail's first triggering result or its last available result.
     """
-    latest_results: list[Any] = []
+    # The output stage returns text/plain results in dispatch order. A custom
+    # result need not include a guardrail name, so track each configured slot.
+    pending = {i: g for i, g in enumerate(client.guardrails["output"]) if g.definition.media_type == "text/plain"}
+    latest_results: dict[int, GuardrailResult] = {}
 
-    for turn_index in range(len(conversation_history)):
-        current_history = conversation_history[: turn_index + 1]
+    for turn_index, message in enumerate(conversation_history):
+        if not pending:
+            break
+
+        client.guardrails["output"] = list(pending.values())
         stage_results = await client._run_stage_guardrails(
             stage_name="output",
             text="",
-            conversation_history=current_history,
+            conversation_history=conversation_history[: turn_index + 1],
             suppress_tripwire=True,
         )
+        if not stage_results:
+            continue
 
-        latest_results = stage_results or latest_results
-
-        # Annotate all results with turn metadata for multi-turn evaluation
-        triggered = False
-        for result in stage_results:
-            _annotate_incremental_result(result, turn_index, current_history[-1])
+        for index, result in zip(list(pending), stage_results, strict=True):
+            _annotate_incremental_result(result, turn_index, message)
+            latest_results[index] = result
             if result.tripwire_triggered:
-                triggered = True
+                del pending[index]
 
-        if triggered:
-            return stage_results
-
-    return latest_results
+    return list(latest_results.values())
 
 
 def _failure_details(guardrail_name: str, info: dict[str, Any]) -> dict[str, Any]:
