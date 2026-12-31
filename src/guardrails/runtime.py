@@ -132,7 +132,7 @@ class PipelineBundles(BaseModel):
     pipeline stages:
 
     - pre_flight: Checks that run before the LLM request is issued.
-    - input: Checks on the user's prompt (may run concurrently with LLM call).
+    - input: Checks on the user's prompt before the model call.
     - output: Checks on incremental LLM output.
 
     At least one stage must be provided, but all stages are optional.
@@ -343,7 +343,7 @@ async def run_guardrails(
     result_handler: (Callable[[GuardrailResult], Coroutine[None, None, None]] | None) = None,
     suppress_tripwire: bool = False,
     stage_name: str | None = None,
-    raise_guardrail_errors: bool = False,
+    raise_guardrail_errors: bool = True,
 ) -> list[GuardrailResult]:
     """Run a set of configured guardrails concurrently and collect their results.
 
@@ -368,12 +368,12 @@ async def run_guardrails(
             callback function to be invoked for each guardrail result as it is produced.
             Defaults to None.
         suppress_tripwire (bool, optional): If True, tripwire-triggered results are included in
-            the returned list and no exception is raised. If False (default), the function aborts
+            the returned list. Execution errors still raise by default. If False (default), the function aborts
             and raises `GuardrailTripwireTriggered` on the first tripwire.
         stage_name (str | None, optional): Name of the pipeline stage (e.g., "pre_flight", "input", "output").
             If provided, this will be included in the GuardrailResult info. Defaults to None.
-        raise_guardrail_errors (bool, optional): If True, raise exceptions when guardrails fail to execute.
-            If False (default), treat guardrail execution errors as safe and continue execution.
+        raise_guardrail_errors (bool, optional): Raise execution errors by default.
+            Set False to continue with failed checks reported in the results.
 
     Returns:
         list[GuardrailResult]: List of results for all executed guardrails. If tripwire suppression
@@ -381,6 +381,7 @@ async def run_guardrails(
             may be included.
 
     Raises:
+        Exception: Execution errors take precedence over tripwires unless `raise_guardrail_errors=False`.
         GuardrailTripwireTriggered: Raised if a guardrail tripwire is triggered and
             `suppress_tripwire` is False.
         ContextValidationError: Raised if the provided context does not meet requirements for any
@@ -532,7 +533,8 @@ async def check_plain_text(
 
             - concurrency (int): Maximum number of guardrails to run concurrently.
             - result_handler (Callable[[GuardrailResult], Awaitable[None]]): Async function invoked for each result.
-            - suppress_tripwire (bool): If True, do not raise an exception on tripwire; instead, return all results.
+            - suppress_tripwire (bool): If True, return tripwires as results.
+            - raise_guardrail_errors (bool): Raise execution errors by default, even with tripwires suppressed.
 
     Returns:
         list[GuardrailResult]: Results from all executed guardrails.

@@ -27,7 +27,6 @@ Example:
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from enum import StrEnum
 from functools import cache
@@ -39,6 +38,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from guardrails.registry import default_spec_registry
 from guardrails.spec import GuardrailSpecMetadata
 from guardrails.types import GuardrailResult
+
+from .llm_base import _invoke_openai_callable
 
 logger = logging.getLogger(__name__)
 
@@ -211,7 +212,7 @@ async def moderation(
                 resp = await _call_moderation_api_async(client, data)
             else:
                 # Sync client - run in thread pool to avoid blocking event loop
-                resp = await asyncio.to_thread(_call_moderation_api_sync, client, data)
+                resp = await _invoke_openai_callable(_call_moderation_api_sync, client, data)
         except NotFoundError:
             # Moderation endpoint doesn't exist (e.g., Azure, third-party)
             # Fall back to OpenAI client with OPENAI_API_KEY env var
@@ -220,16 +221,19 @@ async def moderation(
                 client = _get_moderation_client()
                 resp = await _call_moderation_api_async(client, data)
             else:
-                resp = await asyncio.to_thread(_call_fallback_moderation_sync, data)
+                resp = await _invoke_openai_callable(_call_fallback_moderation_sync, data)
     else:
         # No context client - use fallback OpenAI client
         client = _get_moderation_client()
         resp = await _call_moderation_api_async(client, data)
     results = resp.results or []
     if not results:
+        message = "No moderation results returned"
         return GuardrailResult(
             tripwire_triggered=False,
-            info={"error": "No moderation results returned"},
+            execution_failed=True,
+            original_exception=ValueError(message),
+            info={"guardrail_name": "Moderation", "error": message},
         )
 
     outcome = results[0].model_dump()

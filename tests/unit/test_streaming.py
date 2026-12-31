@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
@@ -77,6 +78,27 @@ class _StreamingCollector(StreamingMixin, GuardrailsBaseClient):
 async def _aiter(items: list[_Chunk]) -> AsyncIterator[_Chunk]:
     for item in items:
         yield item
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [True, False])
+async def test_failed_output_check_closes_active_stream(monkeypatch: pytest.MonkeyPatch, asynchronous: bool) -> None:
+    client = _StreamingCollector()
+    stream = MagicMock()
+    stream.__iter__.return_value = iter([_Chunk("a"), _Chunk("b")])
+    stream.__aiter__.return_value = [_Chunk("a"), _Chunk("b")]
+    mock = AsyncMock if asynchronous else Mock
+    stream.close = mock(side_effect=OSError("close failed"))
+    monkeypatch.setattr(client, "_run_stage_guardrails", mock(side_effect=RuntimeError("check failed")))
+    with pytest.raises(RuntimeError, match="check failed"):
+        if asynchronous:
+            await anext(client._stream_with_guardrails(stream, [], [], check_interval=1))
+        else:
+            next(client._stream_with_guardrails_sync(stream, [], [], check_interval=1))
+    if asynchronous:
+        stream.close.assert_awaited_once()
+    else:
+        stream.close.assert_called_once()
 
 
 def test_stream_with_guardrails_sync_emits_results() -> None:

@@ -280,7 +280,8 @@ async def test_mixed_conversation_and_non_conversation_guardrails() -> None:
 
     # Mock GuardrailsAsyncOpenAI client for conversation-aware guardrails
     class MockGuardrailsAsyncOpenAI:
-        def __init__(self, config, api_key=None):
+        def __init__(self, config, api_key=None, *, raise_guardrail_errors=True):
+            assert raise_guardrail_errors is False
             self.config = config
 
         def _normalize_conversation(self, conversation):

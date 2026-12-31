@@ -13,7 +13,7 @@ import asyncio
 from collections.abc import Iterator
 from contextvars import ContextVar
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -347,29 +347,8 @@ def test_chat_completions_create_executes_guardrails(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(client, "_run_stage_guardrails", fake_run_stage)
     monkeypatch.setattr(client, "_apply_preflight_modifications", lambda messages, results: messages)
 
-    class _InlineExecutor:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            _ = (args, kwargs)
-
-        def __enter__(self) -> _InlineExecutor:
-            return self
-
-        def __exit__(self, exc_type, exc, tb) -> Literal[False]:
-            return False
-
-        def submit(self, fn, *args, **kwargs):
-            class _ImmediateFuture:
-                def __init__(self) -> None:
-                    self._result = fn(*args, **kwargs)
-
-                def result(self) -> Any:
-                    return self._result
-
-            return _ImmediateFuture()
-
-    monkeypatch.setattr("guardrails.resources.chat.chat.ThreadPoolExecutor", _InlineExecutor)
-
     def fake_llm(**kwargs: Any) -> Any:
+        assert stages == ["pre_flight", "input"]
         return SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content="ok"), delta=SimpleNamespace(content=None))],
             output_text=None,
@@ -394,28 +373,6 @@ def test_chat_completions_create_stream(monkeypatch: pytest.MonkeyPatch) -> None
     """Streaming mode should use _stream_with_guardrails_sync."""
     client = _build_client()
     client.guardrails = {"pre_flight": [], "input": [], "output": []}
-
-    class _InlineExecutor:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            _ = (args, kwargs)
-
-        def __enter__(self) -> _InlineExecutor:
-            return self
-
-        def __exit__(self, exc_type, exc, tb) -> Literal[False]:
-            return False
-
-        def submit(self, fn, *args, **kwargs):
-            class _ImmediateFuture:
-                def __init__(self) -> None:
-                    self._result = fn(*args, **kwargs)
-
-                def result(self) -> Any:
-                    return self._result
-
-            return _ImmediateFuture()
-
-    monkeypatch.setattr("guardrails.resources.chat.chat.ThreadPoolExecutor", _InlineExecutor)
 
     def fake_llm(**kwargs: Any) -> Any:
         return iter([SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="c"))])])

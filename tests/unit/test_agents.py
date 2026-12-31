@@ -7,7 +7,7 @@ import types
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Generic, TypeVar, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -77,7 +77,7 @@ class ToolGuardrailFunctionOutput:
         return cls(message=message, output_info=output_info, tripwire_triggered=True)
 
 
-def _decorator_passthrough(func: Callable[..., Any]) -> Callable[..., Any]:
+def _decorator_passthrough(func: Callable[..., Any], *, run_in_parallel: bool = True, name: str | None = None) -> Callable[..., Any]:
     """Return the function unchanged (stand-in for agents decorators)."""
     return func
 
@@ -90,8 +90,11 @@ class RunContextWrapper:
         self.value = value
 
 
+TContext = TypeVar("TContext")
+
+
 @dataclass
-class Agent:
+class Agent(Generic[TContext]):
     """Trivial Agent stub storing initialization args for assertions."""
 
     name: str
@@ -108,6 +111,10 @@ class AgentRunner:
         """Return a sentinel result."""
         return SimpleNamespace()
 
+    def run_streamed(self, *args: Any, **kwargs: Any) -> Any:
+        """Return a sentinel streamed result."""
+        return SimpleNamespace()
+
 
 agents_module.__dict__["ToolGuardrailFunctionOutput"] = ToolGuardrailFunctionOutput
 agents_module.__dict__["ToolInputGuardrailData"] = ToolInputGuardrailData
@@ -116,6 +123,7 @@ agents_module.__dict__["tool_input_guardrail"] = _decorator_passthrough
 agents_module.__dict__["tool_output_guardrail"] = _decorator_passthrough
 agents_module.__dict__["RunContextWrapper"] = RunContextWrapper
 agents_module.__dict__["Agent"] = Agent
+agents_module.__dict__["FunctionTool"] = SimpleNamespace
 agents_module.__dict__["GuardrailFunctionOutput"] = GuardrailFunctionOutput
 agents_module.__dict__["input_guardrail"] = _decorator_passthrough
 agents_module.__dict__["output_guardrail"] = _decorator_passthrough
@@ -246,18 +254,6 @@ def test_create_default_tool_context_provides_async_client(monkeypatch: pytest.M
     context = agents._create_default_tool_context()
 
     assert isinstance(context.guardrail_llm, StubAsyncOpenAI)  # noqa: S101
-
-
-def test_attach_guardrail_to_tools_initializes_lists() -> None:
-    """Attaching guardrails should create input/output lists when missing."""
-    tool = SimpleNamespace()
-    fn = lambda data: data  # noqa: E731
-
-    agents._attach_guardrail_to_tools([tool], fn, "input")
-    agents._attach_guardrail_to_tools([tool], fn, "output")
-
-    assert tool.tool_input_guardrails == [fn]  # noqa: S101
-    assert tool.tool_output_guardrails == [fn]  # noqa: S101
 
 
 def test_separate_tool_level_from_agent_level() -> None:
@@ -568,7 +564,7 @@ def test_guardrail_agent_attaches_tool_guardrails(monkeypatch: pytest.MonkeyPatc
         if stage is pipeline.input:
             return [agent_guard]
         if stage is pipeline.output:
-            return []
+            return [tool_guard]
         return []
 
     from guardrails import runtime as runtime_module
@@ -578,16 +574,27 @@ def test_guardrail_agent_attaches_tool_guardrails(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(runtime_module, "load_pipeline_bundles", fake_load_pipeline_bundles, raising=False)
     monkeypatch.setattr(runtime_module, "instantiate_guardrails", fake_instantiate_guardrails, raising=False)
 
-    tool = SimpleNamespace()
+    existing = object()
+    hosted_tool = object()
+    inputs, outputs = [existing], [existing]
+    tool = SimpleNamespace(tool_input_guardrails=inputs, tool_output_guardrails=outputs)
     agent_instance = agents.GuardrailAgent(
         config={"version": 1},
         name="Test Agent",
         instructions="Help users.",
-        tools=[tool],
+        tools=[tool, hosted_tool],
     )
 
     assert isinstance(agent_instance, agents_module.Agent)  # noqa: S101
-    assert len(tool.tool_input_guardrails) == 1  # noqa: S101
+    assert agent_instance.tools
+    configured, forwarded = agent_instance.tools
+    assert configured is tool
+    assert forwarded is hosted_tool
+    assert configured.tool_input_guardrails is inputs
+    assert configured.tool_output_guardrails is outputs
+    for checks in (inputs, outputs):
+        assert len(checks) == 2
+        assert checks[0] is existing
     # Agent-level guardrails should be attached (one for Sensitive Data Check)
     assert len(agent_instance.input_guardrails or []) >= 1  # noqa: S101
 
@@ -1300,6 +1307,7 @@ async def test_prompt_injection_tool_input_analysis_failure(strict: bool) -> Non
         assert result.tripwire_triggered is strict
         if strict:
             assert result.message == "raise"
+            assert "Analysis unavailable" not in result.output_info["error"]
         else:
             assert "Error during prompt injection detection check" in result.output_info["observation"]
         parse.assert_awaited_once()

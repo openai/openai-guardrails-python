@@ -189,17 +189,16 @@ class GuardrailsAsyncOpenAI(AsyncOpenAI, GuardrailsBaseClient, StreamingMixin):
     def __init__(
         self,
         config: str | Path | dict[str, Any],
-        raise_guardrail_errors: bool = False,
+        raise_guardrail_errors: bool = True,
         **openai_kwargs,
     ) -> None:
         """Initialize GuardrailsAsyncOpenAI client.
 
         Args:
             config: Path to pipeline configuration file or configuration dict.
-            raise_guardrail_errors: If True, raise exceptions when guardrails fail to execute.
-                If False (default), treat guardrail execution errors as safe and continue.
-                Note: Tripwires (guardrail violations) are handled separately and not affected
-                by this parameter.
+            raise_guardrail_errors: Raise execution errors by default.
+                Set False to continue when a check fails to execute.
+                Tripwire suppression does not suppress execution errors.
             **openai_kwargs: Additional arguments passed to AsyncOpenAI constructor.
         """
         # Initialize OpenAI client first
@@ -360,17 +359,16 @@ class GuardrailsOpenAI(OpenAI, GuardrailsBaseClient, StreamingMixin):
     def __init__(
         self,
         config: str | Path | dict[str, Any],
-        raise_guardrail_errors: bool = False,
+        raise_guardrail_errors: bool = True,
         **openai_kwargs,
     ) -> None:
         """Initialize GuardrailsOpenAI client.
 
         Args:
             config: Path to pipeline configuration file or configuration dict.
-            raise_guardrail_errors: If True, raise exceptions when guardrails fail to execute.
-                If False (default), treat guardrail execution errors as safe and continue.
-                Note: Tripwires (guardrail violations) are handled separately and not affected
-                by this parameter.
+            raise_guardrail_errors: Raise execution errors by default.
+                Set False to continue when a check fails to execute.
+                Tripwire suppression does not suppress execution errors.
             **openai_kwargs: Additional arguments passed to OpenAI constructor.
         """
         # Initialize OpenAI client first
@@ -534,17 +532,16 @@ if AsyncAzureOpenAI is not None:
         def __init__(
             self,
             config: str | Path | dict[str, Any],
-            raise_guardrail_errors: bool = False,
+            raise_guardrail_errors: bool = True,
             **azure_kwargs: Any,
         ) -> None:
             """Initialize GuardrailsAsyncAzureOpenAI client.
 
             Args:
                 config: Path to pipeline configuration file or configuration dict.
-                raise_guardrail_errors: If True, raise exceptions when guardrails fail to execute.
-                    If False (default), treat guardrail execution errors as safe and continue.
-                    Note: Tripwires (guardrail violations) are handled separately and not affected
-                by this parameter.
+                raise_guardrail_errors: Raise execution errors by default.
+                    Set False to continue when a check fails to execute.
+                    Tripwire suppression does not suppress execution errors.
                 **azure_kwargs: Additional arguments passed to AsyncAzureOpenAI constructor.
             """
             # Initialize Azure client first
@@ -692,17 +689,16 @@ if AzureOpenAI is not None:
         def __init__(
             self,
             config: str | Path | dict[str, Any],
-            raise_guardrail_errors: bool = False,
+            raise_guardrail_errors: bool = True,
             **azure_kwargs: Any,
         ) -> None:
             """Initialize GuardrailsAzureOpenAI client.
 
             Args:
                 config: Path to pipeline configuration file or configuration dict.
-                raise_guardrail_errors: If True, raise exceptions when guardrails fail to execute.
-                    If False (default), treat guardrail execution errors as safe and continue.
-                    Note: Tripwires (guardrail violations) are handled separately and not affected
-                    by this parameter.
+                raise_guardrail_errors: Raise execution errors by default.
+                    Set False to continue when a check fails to execute.
+                    Tripwire suppression does not suppress execution errors.
                 **azure_kwargs: Additional arguments passed to AzureOpenAI constructor.
             """
             super().__init__(**azure_kwargs)

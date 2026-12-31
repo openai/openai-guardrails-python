@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator
-from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
-from functools import partial
+from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
@@ -38,8 +35,9 @@ class Responses:
     ):
         """Create response with guardrails (synchronous).
 
-        Runs preflight first, then executes input guardrails concurrently with the LLM call.
+        Run preflight and input checks before sending the model request.
         """
+        input = deepcopy(input)
         previous_response_id = kwargs.get("previous_response_id")
         prior_history = self._client._load_conversation_history_from_previous_response(previous_response_id)
 
@@ -70,30 +68,25 @@ class Responses:
         output_conversation = [entry.copy() for entry in prior_history]
         output_conversation.extend(self._client._normalize_conversation(modified_input))
 
-        # Input guardrails and LLM call concurrently
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            # Only include safety_identifier for OpenAI clients (not Azure or local models)
-            llm_kwargs = {
-                "input": modified_input,
-                "model": model,
-                "stream": stream,
-                "tools": tools,
-                **kwargs,
-            }
-            if supports_safety_identifier(self._client._resource_client):
-                llm_kwargs.setdefault("safety_identifier", SAFETY_IDENTIFIER)
+        input_results = self._client._run_stage_guardrails(
+            "input",
+            latest_message,
+            conversation_history=normalized_conversation,
+            suppress_tripwire=suppress_tripwire,
+        )
 
-            llm_call_fn = partial(self._client._resource_client.responses.create, **llm_kwargs)
-            ctx = copy_context()
-            llm_future = executor.submit(ctx.run, llm_call_fn)
+        # Only include safety_identifier for OpenAI clients (not Azure or local models)
+        llm_kwargs = {
+            "input": modified_input,
+            "model": model,
+            "stream": stream,
+            "tools": tools,
+            **kwargs,
+        }
+        if supports_safety_identifier(self._client._resource_client):
+            llm_kwargs.setdefault("safety_identifier", SAFETY_IDENTIFIER)
 
-            input_results = self._client._run_stage_guardrails(
-                "input",
-                latest_message,
-                conversation_history=normalized_conversation,
-                suppress_tripwire=suppress_tripwire,
-            )
-            llm_response = llm_future.result()
+        llm_response = self._client._resource_client.responses.create(**llm_kwargs)
 
         # Handle streaming vs non-streaming
         if stream:
@@ -115,6 +108,7 @@ class Responses:
 
     def parse(self, input: list[dict[str, str]], model: str, text_format: type[BaseModel], suppress_tripwire: bool = False, **kwargs):
         """Parse response with structured output and guardrails (synchronous)."""
+        input = deepcopy(input)
         previous_response_id = kwargs.get("previous_response_id")
         prior_history = self._client._load_conversation_history_from_previous_response(previous_response_id)
 
@@ -140,29 +134,24 @@ class Responses:
         output_conversation = [entry.copy() for entry in prior_history]
         output_conversation.extend(self._client._normalize_conversation(modified_input))
 
-        # Input guardrails and LLM call concurrently
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            # Only include safety_identifier for OpenAI clients (not Azure or local models)
-            llm_kwargs = {
-                "input": modified_input,
-                "model": model,
-                "text_format": text_format,
-                **kwargs,
-            }
-            if supports_safety_identifier(self._client._resource_client):
-                llm_kwargs.setdefault("safety_identifier", SAFETY_IDENTIFIER)
+        input_results = self._client._run_stage_guardrails(
+            "input",
+            latest_message,
+            conversation_history=normalized_conversation,
+            suppress_tripwire=suppress_tripwire,
+        )
 
-            llm_call_fn = partial(self._client._resource_client.responses.parse, **llm_kwargs)
-            ctx = copy_context()
-            llm_future = executor.submit(ctx.run, llm_call_fn)
+        # Only include safety_identifier for OpenAI clients (not Azure or local models)
+        llm_kwargs = {
+            "input": modified_input,
+            "model": model,
+            "text_format": text_format,
+            **kwargs,
+        }
+        if supports_safety_identifier(self._client._resource_client):
+            llm_kwargs.setdefault("safety_identifier", SAFETY_IDENTIFIER)
 
-            input_results = self._client._run_stage_guardrails(
-                "input",
-                latest_message,
-                conversation_history=normalized_conversation,
-                suppress_tripwire=suppress_tripwire,
-            )
-            llm_response = llm_future.result()
+        llm_response = self._client._resource_client.responses.parse(**llm_kwargs)
 
         return self._client._handle_llm_response(
             llm_response,
@@ -211,6 +200,7 @@ class AsyncResponses:
         **kwargs,
     ) -> Any | AsyncIterator[Any]:
         """Create response with guardrails."""
+        input = deepcopy(input)
         previous_response_id = kwargs.get("previous_response_id")
         prior_history = await self._client._load_conversation_history_from_previous_response(previous_response_id)
 
@@ -240,8 +230,7 @@ class AsyncResponses:
         output_conversation = [entry.copy() for entry in prior_history]
         output_conversation.extend(self._client._normalize_conversation(modified_input))
 
-        # Run input guardrails and LLM call in parallel
-        input_check = self._client._run_stage_guardrails(
+        input_results = await self._client._run_stage_guardrails(
             "input",
             latest_message,
             conversation_history=normalized_conversation,
@@ -259,9 +248,7 @@ class AsyncResponses:
         if supports_safety_identifier(self._client._resource_client):
             llm_kwargs.setdefault("safety_identifier", SAFETY_IDENTIFIER)
 
-        llm_call = self._client._resource_client.responses.create(**llm_kwargs)
-
-        input_results, llm_response = await asyncio.gather(input_check, llm_call)
+        llm_response = await self._client._resource_client.responses.create(**llm_kwargs)
 
         if stream:
             return self._client._stream_with_guardrails(
@@ -284,6 +271,7 @@ class AsyncResponses:
         self, input: list[dict[str, str]], model: str, text_format: type[BaseModel], stream: bool = False, suppress_tripwire: bool = False, **kwargs
     ) -> Any | AsyncIterator[Any]:
         """Parse response with structured output and guardrails."""
+        input = deepcopy(input)
         previous_response_id = kwargs.get("previous_response_id")
         prior_history = await self._client._load_conversation_history_from_previous_response(previous_response_id)
 
@@ -309,8 +297,7 @@ class AsyncResponses:
         output_conversation = [entry.copy() for entry in prior_history]
         output_conversation.extend(self._client._normalize_conversation(modified_input))
 
-        # Run input guardrails and LLM call in parallel
-        input_check = self._client._run_stage_guardrails(
+        input_results = await self._client._run_stage_guardrails(
             "input",
             latest_message,
             conversation_history=normalized_conversation,
@@ -328,9 +315,7 @@ class AsyncResponses:
         if supports_safety_identifier(self._client._resource_client):
             llm_kwargs.setdefault("safety_identifier", SAFETY_IDENTIFIER)
 
-        llm_call = self._client._resource_client.responses.parse(**llm_kwargs)
-
-        input_results, llm_response = await asyncio.gather(input_check, llm_call)
+        llm_response = await self._client._resource_client.responses.parse(**llm_kwargs)
 
         if stream:
             return self._client._stream_with_guardrails(

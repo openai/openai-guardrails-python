@@ -165,7 +165,7 @@ async def test_moderation_uses_sync_context_client(monkeypatch: pytest.MonkeyPat
     cfg = ModerationCfg(categories=[Category.HATE, Category.VIOLENCE])
     result = await moderation(ctx, "test text", cfg)
 
-    # Verify the sync context client was used (via asyncio.to_thread)
+    # Verify the sync context client was used.
     assert sync_client_used is True  # noqa: S101
     assert result.tripwire_triggered is False  # noqa: S101
 
