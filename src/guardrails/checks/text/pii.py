@@ -73,25 +73,23 @@ from __future__ import annotations
 
 import base64
 import binascii
-import codecs
 import functools
 import logging
 import re
 import unicodedata
 import urllib.parse
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
 
+import presidio_analyzer.predefined_recognizers as recognizers
 import spacy
 from presidio_analyzer import AnalyzerEngine, Pattern, PatternRecognizer, RecognizerRegistry, RecognizerResult
 from presidio_analyzer.nlp_engine import NlpEngineProvider
-from presidio_analyzer.predefined_recognizers.country_specific.korea.kr_rrn_recognizer import (
-    KrRrnRecognizer,
-)
 from pydantic import BaseModel, ConfigDict, Field
 
 from guardrails.registry import default_spec_registry
@@ -108,11 +106,101 @@ _ZERO_WIDTH_CHARS = re.compile(
     r"[\u200b\u200c\u200d\u2060\ufeff]"  # Zero-width space, ZWNJ, ZWJ, word joiner, BOM
 )
 
-# Patterns for detecting encoded content
-# Note: Hex must be checked BEFORE Base64 since hex strings can match Base64 pattern
-_HEX_PATTERN = re.compile(r"\b[0-9a-fA-F]{24,}\b")  # Reduced from 32 to 24 (12 bytes min)
-_BASE64_PATTERN = re.compile(r"(?:data:|base64,)?([A-Za-z0-9+/]{16,}={0,2})")  # Handle data: URI, min 16 chars
-_URL_ENCODED_PATTERN = re.compile(r"(?:%[0-9A-Fa-f]{2})+")  # Match all consecutive sequences
+# The shortest supported vehicle IDs have five bytes (e.g. 1CD12).
+# That takes ten hex digits or seven Base64 characters before padding.
+_HEX_PATTERN = re.compile(r"\b[0-9a-fA-F]{10,}\b")
+_BASE64_PATTERN = re.compile(r"(?:data:|base64,)?([A-Za-z0-9+/]{7,}={0,2})")
+_URL_ENCODED_PATTERN = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+
+
+class _ChecksumRecognizer(PatternRecognizer):
+    """Apply Presidio's country checks to canonical ASCII identifiers."""
+
+    def __init__(self, recognizer: PatternRecognizer, patterns: list[Pattern]) -> None:
+        # Some validators raise on Unicode digits matched by \d. Keep pattern
+        # copies local to this engine and retain the input's original spelling.
+        ascii_patterns = [Pattern(name=p.name, regex=f"(?a){p.regex}", score=p.score) for p in patterns]
+        super().__init__(supported_entity=recognizer.supported_entities[0], patterns=ascii_patterns, supported_language="en")
+        self._recognizer = recognizer
+
+    def validate_result(self, pattern_text: str) -> bool | None:
+        """Check the identifier independently of Presidio's case handling."""
+        value = pattern_text.upper()
+        # Before 2.2.363 PESEL used the remainder instead of its complement
+        # and ACN rejected zero check digits. Include the check digit in both sums.
+        if isinstance(self._recognizer, recognizers.PlPeselRecognizer):
+            weights = (1, 3, 7, 9, 1, 3, 7, 9, 1, 3, 1)
+            return sum(int(d) * w for d, w in zip(value, weights, strict=True)) % 10 == 0
+        if isinstance(self._recognizer, recognizers.AuAcnRecognizer):
+            digits = "".join(value.split())
+            return sum(int(d) * w for d, w in zip(digits, (8, 7, 6, 5, 4, 3, 2, 1, 1), strict=True)) % 10 == 0
+        if isinstance(self._recognizer, recognizers.AuAbnRecognizer) and value.startswith("0"):
+            return False
+        if isinstance(self._recognizer, recognizers.FiPersonalIdentityCodeRecognizer):
+            # Older patterns interpreted '+-A' as a range. The separator also
+            # distinguishes 29 February 2000 from invalid dates in 1800/1900.
+            if value[6] not in "+-YXWVUABCDEF" or (value.startswith("290200") and value[6] in "+-YXWVU"):
+                return False
+        return self._recognizer.validate_result(value)
+
+
+def _register_country_recognizers(registry: RecognizerRegistry) -> None:
+    """Enable country identifiers omitted from Presidio's English defaults."""
+    for recognizer in (
+        recognizers.KrRrnRecognizer,
+        recognizers.ItPassportRecognizer,
+        recognizers.ItIdentityCardRecognizer,
+        recognizers.InAadhaarRecognizer,
+        recognizers.InVoterRecognizer,
+        recognizers.InPassportRecognizer,
+    ):
+        registry.add_recognizer(recognizer(supported_language="en"))
+
+    for checksum_recognizer in (
+        recognizers.EsNifRecognizer,
+        recognizers.EsNieRecognizer,
+        recognizers.PlPeselRecognizer,
+        recognizers.ItFiscalCodeRecognizer,
+        recognizers.AuAbnRecognizer,
+        recognizers.AuAcnRecognizer,
+        recognizers.AuTfnRecognizer,
+        recognizers.AuMedicareRecognizer,
+        recognizers.FiPersonalIdentityCodeRecognizer,
+    ):
+        registry.add_recognizer(_ChecksumRecognizer(checksum_recognizer(), checksum_recognizer.PATTERNS))
+
+    # Presidio before 2.2.362 anchors the U1 alternative to the start of
+    # the entire input. Both licence formats can appear inside a sentence.
+    licence = Pattern("Italian driving licence", r"\b(?:[A-Z]{2}[0-9]{7}|U1[BCDEFGHLJKMNPRSTUWYXZ0-9]{7})[A-Z]\b", 0.2)
+    registry.add_recognizer(recognizers.ItDriverLicenseRecognizer(patterns=[licence], supported_language="en"))
+
+    # All supported UEN validators accept R, but older patterns omit it.
+    uen = Pattern("Singapore UEN", r"\b(?:[0-9]{8,9}|[TSR][0-9]{2}[A-Z]{2}[0-9]{4})[A-Z]\b", 0.5)
+    registry.add_recognizer(_ChecksumRecognizer(recognizers.SgUenRecognizer(), [uen]))
+
+    # Allow separators only inside the ID. Some upstream patterns also
+    # consume an adjacent space, which joins words after replacement.
+    nino = Pattern("NINO", r"\b(?!BG|GB|NK|KN|NT|TN|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z](?: ?[0-9]{2}){3} ?[A-D]\b", 0.5)
+    registry.add_recognizer(recognizers.UkNinoRecognizer(patterns=[nino], supported_language="en"))
+    vat = Pattern("Italian VAT", r"\b[0-9](?:[ _]?[0-9]){10}\b", 0.1)
+    registry.add_recognizer(recognizers.ItVatCodeRecognizer(patterns=[vat], supported_language="en"))
+
+    # Short plate formats also match common model numbers and standards.
+    # Require a label for those only, without masking the label itself.
+    label = r"(?<=\b(?:plate|registration|rto|vehicle)(?: number| no\.?)?[:#\s-]{1,8})"
+    plates = [
+        Pattern(name=p.name, regex=label + p.regex, score=p.score) if p.score < 0.4 else p
+        for p in recognizers.InVehicleRegistrationRecognizer.PATTERNS
+    ]
+    registry.add_recognizer(recognizers.InVehicleRegistrationRecognizer(supported_language="en", patterns=plates))
+
+    # The weak NRIC pattern accepts arbitrary prefixes, including Spanish NIE.
+    fin = [p for p in recognizers.SgFinRecognizer.PATTERNS if p.score >= 0.5]
+    registry.add_recognizer(recognizers.SgFinRecognizer(supported_language="en", patterns=fin))
+
+    # The low-confidence PAN pattern looks beyond the token for digits.
+    pan = [p for p in recognizers.InPanRecognizer.PATTERNS if p.name != "PAN (Low)"]
+    registry.add_recognizer(recognizers.InPanRecognizer(supported_language="en", patterns=pan))
 
 
 @functools.lru_cache(maxsize=1)
@@ -120,7 +208,7 @@ def _get_analyzer_engine() -> AnalyzerEngine:
     """Return a cached AnalyzerEngine configured with Presidio recognizers.
 
     The engine loads Presidio's default recognizers for English and explicitly
-    registers custom recognizers for KR_RRN, CVV/CVC codes, and BIC/SWIFT codes.
+    registers country-specific recognizers and custom patterns.
 
     Returns:
         AnalyzerEngine: Analyzer configured with English NLP support and
@@ -147,9 +235,12 @@ def _get_analyzer_engine() -> AnalyzerEngine:
 
     registry = RecognizerRegistry(supported_languages=["en"])
     registry.load_predefined_recognizers(languages=["en"], nlp_engine=nlp_engine)
+    _register_country_recognizers(registry)
 
-    # Add custom recognizers
-    registry.add_recognizer(KrRrnRecognizer(supported_language="en"))
+    # Presidio's context enhancer logs nearby words (including identifiers)
+    # at DEBUG. This check uses no score cutoff requiring context boosts.
+    for recognizer in registry.recognizers:
+        recognizer.context = []
 
     # CVV/CVC recognizer (3-4 digits, often near credit card context)
     cvv_pattern = Pattern(
@@ -364,75 +455,97 @@ class PIIConfig(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class PiiDetectionResult:
-    """Internal result structure for PII detection.
-
-    Attributes:
-        mapping (dict[str, list[str]]): Mapping from entity type to list of detected strings.
-        analyzer_results (Sequence[RecognizerResult]): Raw analyzer results for position information.
-        encoded_detections (dict[str, list[str]] | None): Optional mapping of encoded PII detections.
-    """
+    """PII findings and replacement spans on the normalized input."""
 
     mapping: dict[str, list[str]]
-    analyzer_results: Sequence[RecognizerResult]
-    encoded_detections: dict[str, list[str]] | None = None
+    analyzer_results: list[RecognizerResult]
 
-    def to_dict(self) -> dict[str, list[str]]:
-        """Convert the result to a dictionary.
+    def mask(self, text: str, offset: int = 0, *, local: PiiDetectionResult | None = None) -> str:
+        """Apply all intersecting spans to a complete input or a single content part."""
+        normalized = _normalize_unicode(text)
+        end = offset + len(normalized)
+        spans = [
+            RecognizerResult(
+                entity_type=r.entity_type,
+                start=max(0, r.start - offset),
+                end=min(end, r.end) - offset,
+                score=r.score,
+            )
+            for r in self.analyzer_results
+            if r.start < end and offset < r.end
+        ]
+        if local is not None:
+            spans.extend(local.analyzer_results)
+        if not spans:
+            return text
 
-        Returns:
-            dict[str, list[str]]: A copy of the entity mapping.
-        """
-        return {k: v.copy() for k, v in self.mapping.items()}
-
-    def has_pii(self) -> bool:
-        """Check if any PII was detected (plain or encoded).
-
-        Returns:
-            bool: True if PII was detected.
-        """
-        return bool(self.mapping) or bool(self.encoded_detections)
+        operators = {r.entity_type: OperatorConfig("replace", {"new_value": f"<{r.entity_type}>"}) for r in spans}
+        return anonymize(text=normalized, analyzer_results=spans, operators=operators).text
 
 
-def _detect_pii(text: str, config: PIIConfig) -> PiiDetectionResult:
-    """Run Presidio analysis and collect findings by entity type.
+def _source_span(start: int, end: int, candidates: list[EncodedCandidate]) -> tuple[int, int, list[EncodedCandidate]]:
+    """Map a decoded match to its source, including every carrier it touches."""
+    first = bisect_right(candidates, start, key=lambda c: c.decoded_end)
+    after = bisect_left(candidates, end, key=lambda c: c.decoded_start)
+    if first == after:
+        # Decoding can reveal a word boundary or label outside a literal
+        # identifier. Within that gap the offset from the source is constant.
+        shift = candidates[first - 1].end - candidates[first - 1].decoded_end if first else 0
+        return start + shift, end + shift, []
 
-    Applies Unicode normalization before analysis to prevent bypasses using
-    fullwidth characters or zero-width spaces. This ensures that obfuscation
-    techniques cannot evade PII detection.
+    covered = candidates[first:after]
+    left, right = covered[0], covered[-1]
+    # An escaped delimiter directly before a hex token may also be its
+    # first byte. Preserve the delimiter if that byte is outside the match.
+    if left.encoding_type == "hex" and start > left.decoded_start:
+        left = covered[0] = left.after_escape()
+    start = left.start - max(0, left.decoded_start - start)
+    end = right.end + max(0, end - right.decoded_end)
+    return start, end, covered
 
-    Supports detection of Korean (KR_RRN) and other region-specific entities via
-    Presidio recognizers registered with the analyzer engine.
 
-    Args:
-        text (str): The text to analyze for PII.
-        config (PIIConfig): PII detection configuration.
-
-    Returns:
-        PiiDetectionResult: Object containing mapping of entities to detected snippets.
-
-    Raises:
-        ValueError: If text is empty or None.
-    """
+def _detect_pii(text: str, entities: list[str], encoded_entities: list[str] | None) -> PiiDetectionResult:
+    """Collect plain and decoded matches before replacing anything in the source."""
     if not text:
         raise ValueError("Text cannot be empty or None")
 
-    # Normalize Unicode to prevent detection bypasses
-    normalized_text = _normalize_unicode(text)
-
+    normalized = _normalize_unicode(text)
     engine = _get_analyzer_engine()
+    spans: dict[tuple[str, int, int], RecognizerResult] = {}
+    grouped: dict[str, dict[tuple[int, int], str]] = defaultdict(dict)
 
-    # Run analysis for all configured entities
-    # Region-specific recognizers (e.g., KR_RRN) are registered with language="en"
-    entity_values = [e.value for e in config.entities]
-    analyzer_results = engine.analyze(normalized_text, entities=entity_values, language="en")
+    def collect(view: str, requested: list[str], binary: list[EncodedCandidate], urls: list[EncodedCandidate]) -> None:
+        # Presidio's regex engine can recognize digits newer than Python's
+        # Unicode tables. Checksum validators use int(), which rejects them.
+        # Substitute only for analysis, preserving offsets and source text.
+        if not view.isascii():
+            view = "".join("\ufffd" if unicodedata.category(c) == "Cn" else c for c in view)
+        for match in engine.analyze(view, entities=requested, language="en"):
+            # Undo URL decoding before binary decoding. An escape may start
+            # inside a Base64 token and finish in the following literal text.
+            start, end, escapes = _source_span(match.start, match.end, urls)
+            start, end, carriers = _source_span(start, end, binary)
+            entity = match.entity_type
+            label = f"{entity}_ENCODED" if carriers or escapes else entity
+            spans[label, start, end] = RecognizerResult(entity_type=label, start=start, end=end, score=match.score)
 
-    # Group results by entity type
-    # Note: No filtering needed as engine.analyze already returns only requested entities
-    grouped: dict[str, list[str]] = defaultdict(list)
-    for res in analyzer_results:
-        grouped[res.entity_type].append(normalized_text[res.start : res.end])
+            # Key by position to retain repeated occurrences across views.
+            if not carriers and not escapes:
+                grouped[entity][start, end] = normalized[start:end]
+            for carrier in carriers:
+                grouped[entity][carrier.start, carrier.end] = carrier.encoded_text
+            for escape in escapes:
+                a, b, enclosing = _source_span(escape.start, escape.end, binary)
+                if not enclosing:
+                    grouped[entity][a, b] = normalized[a:b]
 
-    return PiiDetectionResult(mapping=dict(grouped), analyzer_results=analyzer_results)
+    collect(normalized, entities, [], [])
+    if encoded_entities is not None:
+        for decoded, binary, urls in _decoded_views(normalized):
+            collect(decoded, encoded_entities, binary, urls)
+
+    mapping = {entity: list(values.values()) for entity, values in grouped.items()}
+    return PiiDetectionResult(mapping=mapping, analyzer_results=list(spans.values()))
 
 
 def _normalize_unicode(text: str) -> str:
@@ -477,21 +590,31 @@ class EncodedCandidate:
 
     Attributes:
         encoded_text: The encoded string as it appears in original text.
-        decoded_text: The decoded version (may be None if decoding failed).
+        decoded_text: The decoded version of the candidate.
         encoding_type: Type of encoding (base64, url, hex).
         start: Start position in original text.
         end: End position in original text.
         decoded_start: Start position in the fully decoded text.
         decoded_end: End position in the fully decoded text.
+        short: Whether the binary token fell below the original twelve-byte minimum.
+        suffix: Valid alternative decoding after a leading URL escape, if ambiguous.
     """
 
     encoded_text: str
-    decoded_text: str | None
+    decoded_text: str
     encoding_type: str
     start: int
     end: int
     decoded_start: int = 0
     decoded_end: int = 0
+    short: bool = False
+    suffix: str | None = None
+
+    def after_escape(self) -> EncodedCandidate:
+        """Leave the two leading digits in the source as part of a URL escape."""
+        if self.suffix is None:
+            return self
+        return replace(self, start=self.start + 2, encoded_text=self.encoded_text[2:], decoded_text=self.suffix, suffix=None)
 
 
 class _DecodedContentTooLarge(ValueError):
@@ -557,299 +680,119 @@ def _try_decode_hex(text: str) -> str | None:
         return None
 
 
-def _url_decoded_offsets(text: str) -> list[int]:
-    """Map source boundaries to URL-decoded prefix lengths in one pass."""
-    offsets = [0]
-    decoded_length = 0
-    cursor = 0
-    for match in _URL_ENCODED_PATTERN.finditer(text):
-        gap_length = match.start() - cursor
-        offsets.extend(range(decoded_length + 1, decoded_length + gap_length + 1))
-        decoded_length += gap_length
-        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        pending_length = 0
-        for index in range(match.start(), match.end(), 3):
-            # A prefix ending inside %HH retains its literal '%' or '%H'.
-            # Keep incomplete UTF-8 bytes buffered for following escapes, but
-            # count their errors='replace' output when measuring a prefix.
-            prefix_length = decoded_length + pending_length
-            offsets.extend((prefix_length + 1, prefix_length + 2))
-            decoded_length += len(decoder.decode(bytes.fromhex(text[index + 1 : index + 3])))
-            pending_length = len(decoder.getstate()[0].decode("utf-8", errors="replace"))
-            offsets.append(decoded_length + pending_length)
-        decoded_length += len(decoder.decode(b"", final=True))
-        cursor = match.end()
-    offsets.extend(range(decoded_length + 1, decoded_length + len(text) - cursor + 1))
-    return offsets
-
-
-def _build_decoded_text(text: str) -> tuple[str, list[EncodedCandidate]]:
-    """Build a fully decoded version of text by decoding all encoded chunks.
-
-    Strategy:
-    1. Find all encoded chunks (Hex, Base64, URL)
-    2. Decode each chunk in place to build a fully decoded sentence
-    3. Track mappings from decoded positions → original encoded spans
-
-    This handles partial encodings like %6a%61%6e%65%40securemail.net → jane@securemail.net
-
-    Args:
-        text: Text that may contain encoded chunks.
-
-    Returns:
-        Tuple of (decoded_text, candidates_with_positions)
-    """
-    candidates = []
-    used_spans = set()
-
-    # Find hex candidates FIRST (most specific pattern)
-    for match in _HEX_PATTERN.finditer(text):
-        decoded = _try_decode_hex(match.group())
-        if decoded and len(decoded) > 3:
-            candidates.append(
-                EncodedCandidate(
-                    encoded_text=match.group(),
-                    decoded_text=decoded,
-                    encoding_type="hex",
-                    start=match.start(),
-                    end=match.end(),
-                )
-            )
-            used_spans.add((match.start(), match.end()))
-
-    # Find Base64 candidates
-    for match in _BASE64_PATTERN.finditer(text):
-        if (match.start(), match.end()) in used_spans:
-            continue
-
-        b64_string = match.group(1) if match.lastindex else match.group()
-        decoded = _try_decode_base64(b64_string)
-        if decoded and len(decoded) > 3:
-            candidates.append(
-                EncodedCandidate(
-                    encoded_text=match.group(),
-                    decoded_text=decoded,
-                    encoding_type="base64",
-                    start=match.start(),
-                    end=match.end(),
-                )
-            )
-            used_spans.add((match.start(), match.end()))
-
-    # A valid Base64 token can contain a shorter valid hex match. Decode the
-    # enclosing token once so replacements and offset shifts share one source.
-    candidates.sort(key=lambda c: (c.start, -c.end))
-    non_overlapping: list[EncodedCandidate] = []
-    for candidate in candidates:
-        if not non_overlapping or candidate.start >= non_overlapping[-1].end:
-            non_overlapping.append(candidate)
-    candidates = non_overlapping
-    used_spans = {(candidate.start, candidate.end) for candidate in candidates}
-
-    # Build fully decoded text by replacing Hex and Base64 chunks first
-    decoded_text = text
-    for candidate in reversed(candidates):
-        if candidate.decoded_text:
-            decoded_text = decoded_text[: candidate.start] + candidate.decoded_text + decoded_text[candidate.end :]
-
-    # URL decode the ENTIRE text (handles partial encodings like %6a%61%6e%65%40securemail.net)
-    # This must happen AFTER Base64/Hex replacement to handle mixed encodings correctly
-    url_decoded = urllib.parse.unquote(decoded_text)
-
-    # If URL decoding changed the text, track encoded spans for masking
-    if url_decoded != decoded_text:
-        # Find URL-encoded spans in the ORIGINAL text for masking purposes
-        for match in _URL_ENCODED_PATTERN.finditer(text):
-            if any(start <= match.start() < end or start < match.end() <= end for start, end in used_spans):
+def _binary_candidates(text: str) -> list[EncodedCandidate]:
+    """Validate complete tokens before deciding which characters belong to an escape."""
+    candidates: list[EncodedCandidate] = []
+    used: set[tuple[int, int]] = set()
+    for kind, pattern, decode in (("hex", _HEX_PATTERN, _try_decode_hex), ("base64", _BASE64_PATTERN, _try_decode_base64)):
+        for match in pattern.finditer(text):
+            # Hex has priority when both alphabets match the same source.
+            if match.span() in used:
                 continue
 
-            decoded_chunk = urllib.parse.unquote(match.group())
-            if decoded_chunk != match.group():
-                candidates.append(
-                    EncodedCandidate(
-                        encoded_text=match.group(),
-                        decoded_text=decoded_chunk,
-                        encoding_type="url",
-                        start=match.start(),
-                        end=match.end(),
-                    )
-                )
-    # Convert original spans to positions after both decoding stages. Only
-    # Base64/hex replacements shift positions before the URL decoding pass.
-    positioned_candidates = []
-    shift = 0
-    offsets = _url_decoded_offsets(decoded_text) if candidates else []
-    for candidate in sorted(candidates, key=lambda c: c.start):
-        start = candidate.start + shift
-        replacement_length = len(candidate.decoded_text or "") if candidate.encoding_type != "url" else candidate.end - candidate.start
-        end = start + replacement_length
-        positioned_candidates.append(
-            replace(
-                candidate,
-                decoded_start=offsets[start],
-                decoded_end=offsets[end],
-            )
-        )
-        if candidate.encoding_type != "url":
-            shift += replacement_length - (candidate.end - candidate.start)
+            start, end = match.span()
+            token = match.group(1) if match.lastindex else match.group()
+            decoded = decode(token)
+            # In "%20<token>", 20 may belong to the escape or to the
+            # carrier. Validate both before selecting any interpretation.
+            adjacent = None
+            if start and token == match.group() and _URL_ENCODED_PATTERN.match(text, start - 1) and pattern.fullmatch(token[2:]):
+                adjacent = decode(token[2:])
+                if adjacent and not decoded:
+                    start += 2
+                    decoded, adjacent = adjacent, None
+            if decoded:
+                short = len(token.rstrip("=")) < (24 if kind == "hex" else 16)
+                candidates.append(EncodedCandidate(text[start:end], decoded, kind, start, end, short=short, suffix=adjacent))
+                used.add(match.span())
 
-    return url_decoded, positioned_candidates
+    # A Base64 token may enclose a shorter hex match. Keep the outer token.
+    non_overlapping: list[EncodedCandidate] = []
+    for candidate in sorted(candidates, key=lambda c: (c.start, -c.end)):
+        if not non_overlapping or candidate.start >= non_overlapping[-1].end:
+            non_overlapping.append(candidate)
+    return non_overlapping
 
 
-def _mask_pii(text: str, detection: PiiDetectionResult, config: PIIConfig) -> tuple[str, dict[str, list[str]]]:
-    """Mask detected PII using custom anonymizer.
-
-    Normalizes Unicode before masking to ensure consistency with detection.
-    Handles overlapping entities, Unicode, and special characters correctly.
-
-    If detect_encoded_pii is enabled, also detects and masks PII in
-    Base64/URL-encoded/hex strings using a hybrid approach.
-
-    Args:
-        text (str): The text to mask.
-        detection (PiiDetectionResult): Results from PII detection.
-        config (PIIConfig): PII detection configuration.
-
-    Returns:
-        Tuple of (masked_text, encoded_detections_mapping).
-
-    Raises:
-        ValueError: If text is empty or None.
-    """
-    if not text:
-        raise ValueError("Text cannot be empty or None")
-
-    # Normalize Unicode to match detection normalization
-    normalized_text = _normalize_unicode(text)
-
-    if not detection.analyzer_results:
-        # Check encoded content even if no direct PII found
-        if config.detect_encoded_pii:
-            masked_text, encoded_detections = _mask_encoded_pii(normalized_text, config, original_text=text)
-            # If no encoded PII found, return original text to preserve special characters
-            if not encoded_detections:
-                return text, {}
-            return masked_text, encoded_detections
-        # No PII detected - return original text to preserve special characters
-        return text, {}
-
-    # Create operators mapping each entity type to a replace operator
-    operators = {entity_type: OperatorConfig("replace", {"new_value": f"<{entity_type}>"}) for entity_type in detection.mapping.keys()}
-
-    # Use custom anonymizer
-    result = anonymize(
-        text=normalized_text,
-        analyzer_results=detection.analyzer_results,
-        operators=operators,
-    )
-
-    masked_text = result.text
-    encoded_detections = {}
-
-    # If enabled, also check for encoded PII
-    if config.detect_encoded_pii:
-        masked_text, encoded_detections = _mask_encoded_pii(masked_text, config)
-
-    return masked_text, encoded_detections
+def _binary_views(text: str) -> Iterator[list[EncodedCandidate]]:
+    """Inspect distinct interpretations without combining arbitrary token subsets."""
+    binary = _binary_candidates(text)
+    if binary:
+        yield from _carrier_groups(text, binary)
+        if any(c.suffix is not None for c in binary):
+            yield from _carrier_groups(text, [c.after_escape() for c in binary])
+    # URL-only decoding leaves ambiguous binary-looking literals intact.
+    if _URL_ENCODED_PATTERN.search(text):
+        yield []
 
 
-def _mask_encoded_pii(text: str, config: PIIConfig, original_text: str | None = None) -> tuple[str, dict[str, list[str]]]:
-    """Detect and mask PII in encoded content (Base64, URL-encoded, hex).
+def _carrier_groups(text: str, binary: list[EncodedCandidate]) -> Iterator[list[EncodedCandidate]]:
+    """Inspect complete and mixed binary values with a bounded number of scans."""
+    yield binary
+    # Preserve the original interpretation if newly supported short
+    # tokens could change the context of previously detected payloads.
+    longer = [c for c in binary if not c.short]
+    if longer and len(longer) < len(binary):
+        yield longer
 
-    Strategy:
-    1. Build fully decoded text by decoding all encoded chunks in place
-    2. Pass the entire decoded text to Presidio once
-    3. Map detections back to mask the encoded versions in original text
+    # Either side of an address can be literal text that happens to
+    # decode. Separate at address delimiters, keeping multi-part domains
+    # together. This costs at most two scans regardless of token count.
+    if len(binary) > 1:
+        left: list[EncodedCandidate] = []
+        right: list[EncodedCandidate] = []
+        cursor = 0
+        for carrier in binary:
+            gap = text[cursor : carrier.start]
+            if "@" in gap or "%40" in gap:
+                left, right = right, left
+            left.append(carrier)
+            cursor = carrier.end
+        if left and right:
+            for side in (left, right):
+                if side != longer:
+                    yield side
 
-    Args:
-        text: Normalized text potentially containing encoded PII.
-        config: PII configuration specifying which entities to detect.
-        original_text: Original (non-normalized) text to return if no PII found.
 
-    Returns:
-        Tuple of (masked_text, encoded_detections_mapping).
-        Returns original_text if provided and no PII found, otherwise text.
-    """
-    # Build fully decoded text and get candidate mappings
-    decoded_text, candidates = _build_decoded_text(text)
-
+def _replace_candidates(text: str, candidates: list[EncodedCandidate]) -> tuple[str, list[EncodedCandidate]]:
+    """Emit disjoint replacements and their offsets in a single pass."""
     if not candidates:
-        return original_text or text, {}
+        return text, []
 
-    # Pass fully decoded text to Presidio ONCE
-    engine = _get_analyzer_engine()
-    analyzer_results = engine.analyze(decoded_text, entities=[e.value for e in config.entities], language="en")
+    chunks: list[str] = []
+    positioned: list[EncodedCandidate] = []
+    cursor = 0
+    length = 0
+    for candidate in candidates:
+        gap = text[cursor : candidate.start]
+        decoded = _normalize_unicode(candidate.decoded_text)
+        chunks.extend((gap, decoded))
+        start = length + len(gap)
+        length = start + len(decoded)
+        positioned.append(replace(candidate, decoded_text=decoded, decoded_start=start, decoded_end=length))
+        cursor = candidate.end
 
-    if not analyzer_results:
-        return original_text or text, {}
-
-    # Map detections back to encoded chunks in original text
-    # Strategy: Check if the decoded chunk contributed to any PII detection
-    masked_text = text
-    encoded_detections: dict[str, list[str]] = defaultdict(list)
-
-    # For each candidate, check if any PII was detected that includes its decoded content
-    # Sort candidates by start position (reverse) to mask from end to start
-    for candidate in sorted(candidates, key=lambda c: c.start, reverse=True):
-        if not candidate.decoded_text:
-            continue
-
-        found_entities = set()
-        for res in analyzer_results:
-            # Associate detections with their actual span, not similar text
-            # elsewhere in the message (including partial URL encodings).
-            if candidate.decoded_start < res.end and res.start < candidate.decoded_end:
-                found_entities.add(res.entity_type)
-                encoded_detections[res.entity_type].append(candidate.encoded_text)
-
-        if found_entities:
-            # Mask the encoded version in original text
-            entity_marker = f"<{next(iter(found_entities))}_ENCODED>"
-            masked_text = masked_text[: candidate.start] + entity_marker + masked_text[candidate.end :]
-
-    return masked_text, dict(encoded_detections)
+    chunks.append(text[cursor:])
+    return "".join(chunks), positioned
 
 
-def _as_result(detection: PiiDetectionResult, config: PIIConfig, name: str, text: str) -> GuardrailResult:
-    """Convert detection results to a GuardrailResult for reporting.
-
-    Args:
-        detection (PiiDetectionResult): Results of the PII scan.
-        config (PIIConfig): Original detection configuration.
-        name (str): Name for the guardrail in result metadata.
-        text (str): Original input text for masking.
-
-    Returns:
-        GuardrailResult: Always includes checked_text. Triggers tripwire only if
-        PII found AND block=True.
-    """
-    # Mask the text (returns masked text and any encoded detections)
-    checked_text, encoded_detections = _mask_pii(text, detection, config) if detection.mapping or config.detect_encoded_pii else (text, {})
-
-    # Merge plain and encoded detections
-    all_detections = dict(detection.mapping)
-    for entity_type, values in encoded_detections.items():
-        if entity_type in all_detections:
-            all_detections[entity_type].extend(values)
-        else:
-            all_detections[entity_type] = values
-
-    # Only trigger tripwire if PII is found AND block=True
-    has_pii = bool(all_detections)
-    tripwire_triggered = has_pii and config.block
-
-    return GuardrailResult(
-        tripwire_triggered=tripwire_triggered,
-        info={
-            "guardrail_name": name,
-            "detected_entities": all_detections,
-            "entity_types_checked": config.entities,
-            "checked_text": checked_text,
-            "block_mode": config.block,
-            "pii_detected": has_pii,
-            "detect_encoded_pii": config.detect_encoded_pii,
-        },
-    )
+def _decoded_views(text: str) -> Iterator[tuple[str, list[EncodedCandidate], list[EncodedCandidate]]]:
+    """Keep both binary and URL interpretations when percent signs are ambiguous."""
+    for candidates in _binary_views(text):
+        expanded, binary = _replace_candidates(text, candidates)
+        escapes = [
+            EncodedCandidate(m.group(), urllib.parse.unquote(m.group()), "url", m.start(), m.end()) for m in _URL_ENCODED_PATTERN.finditer(expanded)
+        ]
+        decoded, urls = _replace_candidates(expanded, escapes)
+        yield decoded, binary, urls
+        if binary and escapes:
+            # Also consider the binary values literally. Decode genuine
+            # surrounding delimiters in both interpretations so that they
+            # cannot become part of an adjacent address.
+            outside = [e for e in escapes if not _source_span(e.start, e.end, binary)[2]]
+            if len(outside) < len(escapes):
+                decoded, urls = _replace_candidates(expanded, outside)
+                yield decoded, binary, urls
 
 
 async def pii(
@@ -887,9 +830,22 @@ async def pii(
         ValueError: If input text is empty or None.
     """
     _ = ctx
-    result = _detect_pii(data, config)
+    entities = [entity.value for entity in config.entities]
     try:
-        return _as_result(result, config, "Contains PII", data)
+        detection = _detect_pii(data, entities, entities if config.detect_encoded_pii else None)
+        has_pii = bool(detection.mapping)
+        return GuardrailResult(
+            tripwire_triggered=has_pii and config.block,
+            info={
+                "guardrail_name": "Contains PII",
+                "detected_entities": detection.mapping,
+                "entity_types_checked": config.entities,
+                "checked_text": detection.mask(data) if has_pii else data,
+                "block_mode": config.block,
+                "pii_detected": has_pii,
+                "detect_encoded_pii": config.detect_encoded_pii,
+            },
+        )
     except _DecodedContentTooLarge as exc:
         # This rejection must not become a non-triggering runtime error. Keep
         # the diagnostic without retaining decoder frames containing input.
