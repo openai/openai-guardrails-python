@@ -103,7 +103,7 @@ _EMBEDDED_KEY_PREFIXES = (
     "hf_",
 )
 _EMBEDDED_OWNER_PREFIXES = (*_EMBEDDED_KEY_PREFIXES, "AKIA")
-_AWS_ACCESS_KEY_ID_RE = re.compile(r"AKIA[A-Z0-9]{16}\Z")
+_AWS_ACCESS_KEY_ID_RE = re.compile(r"(?<![A-Za-z0-9])AKIA[A-Z0-9]{16}(?![A-Za-z0-9])")
 _HTTP_SCHEME_RE = re.compile(r"https?://", re.IGNORECASE)
 _EXPLICIT_URL_SCHEME_RE = re.compile(
     r"(?:https?|ftp)://|(?:data|javascript|vbscript):",
@@ -770,6 +770,10 @@ def _detect_secret_keys(
             continue
 
         if not _contains_allowed_pattern(word):
+            # AWS IDs can fail the diversity check. Match the raw token so
+            # removing * or # cannot create an ID or erase a delimiter.
+            if _AWS_ACCESS_KEY_ID_RE.search(raw_word):
+                secrets.append(word)
             continue
         if len(raw_word) > _MAX_EXEMPT_CONTAINER_LENGTH:
             secrets.append(word)

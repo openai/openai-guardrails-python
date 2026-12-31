@@ -41,6 +41,47 @@ async def test_secret_keys_ignores_non_matching_input() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("threshold", ["strict", "balanced", "permissive"])
+async def test_secret_keys_detects_plain_aws_access_key_id(threshold: str) -> None:
+    """An AWS access key ID needs no trailing punctuation to trigger detection."""
+    key = "AKIAIOSFODNN7EXAMPLE"
+    result = await secret_keys(None, f"My key is {key}", SecretKeysCfg(threshold=threshold, custom_regex=None))
+
+    assert result.tripwire_triggered is True
+    assert result.info["detected_secrets"] == [key]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("token", "reported"),
+    [
+        ('AWS_ACCESS_KEY_ID="AKIAABCDEFGHIJKLMNOP"', 'AWS_ACCESS_KEY_ID="AKIAABCDEFGHIJKLMNOP"'),
+        ("ID#AKIAIOSFODNN7EXAMPLE", "IDAKIAIOSFODNN7EXAMPLE"),
+        ("AKIAIOSFODNN7EXAMPLE*NOTE", "AKIAIOSFODNN7EXAMPLENOTE"),
+    ],
+)
+async def test_secret_keys_detects_delimited_aws_access_key_id(token: str, reported: str) -> None:
+    """Match a complete ID before removing presentation markers from the result."""
+    result = await secret_keys(None, token, SecretKeysCfg(threshold="balanced", custom_regex=None))
+
+    assert result.tripwire_triggered is True
+    assert result.info["detected_secrets"] == [reported]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    ["AKIAIOSFODNN7EXAMPL", "AKIAIOSFODNN7EXAMPLE1", "XAKIAIOSFODNN7EXAMPLE", "AKIA*IOSFODNN7EXAMPLE", "AKIAIOSFODNN#7EXAMPLE"],
+)
+async def test_secret_keys_requires_a_complete_aws_access_key_id(text: str) -> None:
+    """The AWS format requires a contiguous ID with alphanumeric boundaries."""
+    result = await secret_keys(None, text, SecretKeysCfg(threshold="balanced", custom_regex=None))
+
+    assert result.tripwire_triggered is False
+    assert result.info["detected_secrets"] == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("text", "exempt"),
     [
@@ -1254,6 +1295,8 @@ async def test_rejected_url_shape_cannot_fall_through_to_file_candidate(text: st
     "text",
     [
         "https://example.com/sk-AAAABBBBCCCCDDDD",
+        "https://example.com/AKIAIOSFODNN7EXAMPLE",
+        "https://example.com/?key=prefix-AKIAIOSFODNN7EXAMPLE",
         "https://example.com/#token=sk-AAAABBBBCCCCDDDD",
         "https://user:sk-AAAABBBBCCCCDDDD@example.com",
         "https://example.com/sk-AAAABBBBCCCCDDDD.png",
