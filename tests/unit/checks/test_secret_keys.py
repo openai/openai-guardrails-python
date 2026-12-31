@@ -41,6 +41,37 @@ async def test_secret_keys_ignores_non_matching_input() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("threshold", ["strict", "balanced", "permissive"])
+async def test_secret_keys_detects_plain_aws_access_key_id(threshold: str) -> None:
+    """An AWS access key ID needs no trailing punctuation to trigger detection."""
+    key = "AKIAIOSFODNN7EXAMPLE"
+    result = await secret_keys(None, f"My key is {key}", SecretKeysCfg(threshold=threshold, custom_regex=None))
+
+    assert result.tripwire_triggered is True
+    assert result.info["detected_secrets"] == [key]
+
+
+@pytest.mark.asyncio
+async def test_secret_keys_detects_delimited_aws_access_key_id() -> None:
+    """A delimited ID can contain only letters and still match the AWS format."""
+    assignment = 'AWS_ACCESS_KEY_ID="AKIAABCDEFGHIJKLMNOP"'
+    result = await secret_keys(None, assignment, SecretKeysCfg(threshold="balanced", custom_regex=None))
+
+    assert result.tripwire_triggered is True
+    assert result.info["detected_secrets"] == [assignment]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["AKIAIOSFODNN7EXAMPL", "AKIAIOSFODNN7EXAMPLE1", "XAKIAIOSFODNN7EXAMPLE"])
+async def test_secret_keys_requires_a_complete_aws_access_key_id(text: str) -> None:
+    """A partial ID or a substring of a longer identifier is not an AWS match."""
+    result = await secret_keys(None, text, SecretKeysCfg(threshold="balanced", custom_regex=None))
+
+    assert result.tripwire_triggered is False
+    assert result.info["detected_secrets"] == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("text", "exempt"),
     [
@@ -1254,6 +1285,8 @@ async def test_rejected_url_shape_cannot_fall_through_to_file_candidate(text: st
     "text",
     [
         "https://example.com/sk-AAAABBBBCCCCDDDD",
+        "https://example.com/AKIAIOSFODNN7EXAMPLE",
+        "https://example.com/?key=prefix-AKIAIOSFODNN7EXAMPLE",
         "https://example.com/#token=sk-AAAABBBBCCCCDDDD",
         "https://user:sk-AAAABBBBCCCCDDDD@example.com",
         "https://example.com/sk-AAAABBBBCCCCDDDD.png",

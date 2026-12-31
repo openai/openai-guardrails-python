@@ -103,7 +103,7 @@ _EMBEDDED_KEY_PREFIXES = (
     "hf_",
 )
 _EMBEDDED_OWNER_PREFIXES = (*_EMBEDDED_KEY_PREFIXES, "AKIA")
-_AWS_ACCESS_KEY_ID_RE = re.compile(r"AKIA[A-Z0-9]{16}\Z")
+_AWS_ACCESS_KEY_ID_RE = re.compile(r"(?<![A-Za-z0-9])AKIA[A-Z0-9]{16}(?![A-Za-z0-9])")
 _HTTP_SCHEME_RE = re.compile(r"https?://", re.IGNORECASE)
 _EXPLICIT_URL_SCHEME_RE = re.compile(
     r"(?:https?|ftp)://|(?:data|javascript|vbscript):",
@@ -305,20 +305,19 @@ def _is_secret_candidate(
     cfg: SecretCfg,
     custom_regex: list[str] | None = None,
     *,
-    allow_pattern_exemption: bool = True,
+    embedded: bool = False,
 ) -> bool:
     """Check if a string is a secret key using the specified criteria.
 
-    Skips candidates matching allowed patterns (when strict_mode=False),
-    enforces minimum length, character diversity, common prefix, and entropy.
-    Also checks against custom patterns if provided.
+    Check custom patterns, container exemptions, and AWS access key IDs
+    before applying generic length, diversity, prefix, and entropy rules.
 
     Args:
         s (str): String to analyze.
         cfg (SecretCfg): Detection configuration.
         custom_regex (Optional[List[str]]): List of custom regex patterns to check.
-        allow_pattern_exemption: Whether URL and file exemptions may suppress
-            this candidate.
+        embedded: Whether the candidate was extracted from an exempt URL or file
+            and has already been checked for an exact AWS match.
 
     Returns:
         bool: True if the string is a secret key; otherwise False.
@@ -329,8 +328,12 @@ def _is_secret_candidate(
             if re.match(pattern, s):
                 return True
 
-    if allow_pattern_exemption and not cfg.get("strict_mode", False) and _contains_allowed_pattern(s):
-        return False
+    if not embedded:
+        if not cfg.get("strict_mode", False) and _contains_allowed_pattern(s):
+            return False
+        # AWS access key IDs have at most two character types.
+        if _AWS_ACCESS_KEY_ID_RE.search(s):
+            return True
 
     long_enough = len(s) >= cfg.get("min_length", 15)
     diverse = _char_diversity(s) >= cfg.get("min_diversity", 2)
@@ -358,11 +361,7 @@ def _is_supported_embedded_candidate(value: str, cfg: SecretCfg) -> bool:
         return True
     if not value.startswith(_EMBEDDED_KEY_PREFIXES):
         return False
-    return _is_secret_candidate(
-        value,
-        cfg,
-        allow_pattern_exemption=False,
-    )
+    return _is_secret_candidate(value, cfg, embedded=True)
 
 
 def _find_url_shaped_scheme_start(
