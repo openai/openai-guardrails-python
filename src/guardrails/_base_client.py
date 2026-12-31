@@ -6,11 +6,12 @@ async and sync guardrails clients.
 
 from __future__ import annotations
 
+import copy
 import logging
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Union, cast, overload
+from typing import TYPE_CHECKING, Any, Final, Union, cast, overload
 from weakref import WeakValueDictionary
 
 from openai.types import Completion
@@ -23,10 +24,22 @@ from .types import GuardrailLLMContextProto, GuardrailResult, aggregate_token_us
 from .utils.context import validate_guardrail_context
 from .utils.conversation import append_assistant_response, normalize_conversation
 
+if TYPE_CHECKING:
+    from .checks.text.pii import PiiDetectionResult
+
 logger = logging.getLogger(__name__)
 
 # Track instances that have emitted deprecation warnings
 _warned_instance_ids: WeakValueDictionary[int, Any] = WeakValueDictionary()
+
+
+def _text_part(part: Any) -> str | None:
+    """Read the text parts used both for inspection and for replacement."""
+    kind = part.get("type") if isinstance(part, dict) else getattr(part, "type", None)
+    if kind not in _TEXT_CONTENT_TYPES:
+        return None
+    text = part.get("text") if isinstance(part, dict) else getattr(part, "text", None)
+    return text if isinstance(text, str) else None
 
 
 def _warn_llm_response_deprecation(instance: Any) -> None:
@@ -206,20 +219,7 @@ class GuardrailsBaseClient:
                 return content.strip()
             # List of content parts (Responses API)
             if isinstance(content, list):
-                parts: list[str] = []
-                for part in content:
-                    if isinstance(part, dict):
-                        part_type = part.get("type")
-                        text_val = part.get("text", "")
-                        if part_type in _TEXT_CONTENT_TYPES and isinstance(text_val, str):
-                            parts.append(text_val)
-                    else:
-                        # Object-like content part
-                        ptype = getattr(part, "type", None)
-                        ptext = getattr(part, "text", "")
-                        if ptype in _TEXT_CONTENT_TYPES and isinstance(ptext, str):
-                            parts.append(ptext)
-                return " ".join(parts).strip()
+                return " ".join(value for part in content if (value := _text_part(part)) is not None).strip()
             return ""
 
         for i in range(len(messages) - 1, -1, -1):
@@ -273,51 +273,67 @@ class GuardrailsBaseClient:
         Returns:
             Modified data with PII masking applied if PII was detected
         """
-        if not preflight_results:
+        pii_results = [r.info for r in preflight_results if r.info.get("guardrail_name") == "Contains PII" and r.info.get("pii_detected")]
+        if not pii_results:
             return data
 
-        # Look specifically for PII guardrail results with actual modifications
-        pii_result = None
-        for result in preflight_results:
-            # Only PII guardrail modifies text - check name first (faster)
-            if result.info.get("guardrail_name") == "Contains PII" and result.info.get("pii_detected"):
-                pii_result = result
-                break  # PII is the only guardrail that modifies text
-
-        # If no PII modifications were made, return original data
-        if pii_result is None:
-            return data
-
-        # Apply PII-masked text to data
         if isinstance(data, str):
-            # Simple case: string input (Responses API)
-            checked_text = pii_result.info.get("checked_text")
-            return checked_text if checked_text is not None else data
+            return self._mask_preflight_text(data, pii_results)
 
-        # Complex case: message list (Chat API)
-        _, latest_user_idx = self._extract_latest_user_message(data)
-        if latest_user_idx == -1:
+        text, user_idx = self._extract_latest_user_message(data)
+        if user_idx == -1 or not text:
             return data
+        message = data[user_idx]
+        content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
+        if isinstance(content, str):
+            checked = self._mask_preflight_text(text, pii_results)
+            return self._update_message_content(data, user_idx, checked)
+        if isinstance(content, list):
+            from .checks.text.pii import _normalize_unicode
 
-        # Get current content
-        current_content = (
-            data[latest_user_idx]["content"] if isinstance(data[latest_user_idx], dict) else getattr(data[latest_user_idx], "content", None)
-        )
-
-        # Apply PII-masked text based on content type
-        if isinstance(current_content, str):
-            # Plain string content - replace with masked version
-            checked_text = pii_result.info.get("checked_text")
-            if checked_text is None:
-                return data
-            return self._update_message_content(data, latest_user_idx, checked_text)
-
-        if isinstance(current_content, list):
-            # Structured content - mask each text part individually using Presidio
-            return self._apply_pii_masking_to_structured_content(data, pii_result, latest_user_idx, current_content)
-
-        # Unknown content type, return unchanged
+            # Preflight joins text parts with spaces and strips the result.
+            # Project spans back to each part, including cross-part IDs.
+            detection = self._combined_pii_detection(text, pii_results)
+            parts = [(i, value) for i, part in enumerate(content) if (value := _text_part(part)) is not None]
+            joined = " ".join(value for _, value in parts)
+            offset = -len(_normalize_unicode(joined[: len(joined) - len(joined.lstrip())]))
+            modified = content.copy()
+            for i, value in parts:
+                # Joining parts can also hide a part-local match, e.g. when
+                # unrelated digits precede a card. Merge both sets of spans
+                # on the original part before applying any replacements.
+                local = self._combined_pii_detection(value, pii_results) if value and value != text else None
+                masked = detection.mask(value, offset, local=local)
+                offset += len(_normalize_unicode(value)) + 1
+                if masked != value:
+                    part = content[i]
+                    if isinstance(part, dict):
+                        modified[i] = {**part, "text": masked}
+                    else:
+                        modified[i] = copy.copy(part)
+                        modified[i].text = masked
+            return self._update_message_content(data, user_idx, modified)
         return data
+
+    def _mask_preflight_text(self, text: str, results: list[dict[str, Any]]) -> str:
+        if len(results) == 1:
+            checked = results[0].get("checked_text")
+            return checked if isinstance(checked, str) else text
+        return self._combined_pii_detection(text, results).mask(text)
+
+    @staticmethod
+    def _combined_pii_detection(text: str, results: list[dict[str, Any]]) -> PiiDetectionResult:
+        """Reconstruct joint spans on the original input with per-entity encoding settings."""
+        from .checks.text.pii import _detect_pii
+
+        entities: set[str] = set()
+        encoded: set[str] = set()
+        for info in results:
+            detected = info["detected_entities"]
+            entities.update(detected)
+            if info.get("detect_encoded_pii"):
+                encoded.update(detected)
+        return _detect_pii(text, sorted(entities), sorted(encoded) if encoded else None)
 
     def _update_message_content(self, data: list[Any], user_idx: int, new_content: Any) -> list[Any]:
         """Update message content at the specified index.
@@ -338,69 +354,11 @@ class GuardrailsBaseClient:
                     "content": new_content,
                 }
             else:
+                modified_messages[user_idx] = copy.copy(data[user_idx])
                 modified_messages[user_idx].content = new_content
         except Exception:
             return data
         return modified_messages
-
-    def _apply_pii_masking_to_structured_content(
-        self,
-        data: list[Any],
-        pii_result: GuardrailResult,
-        user_idx: int,
-        current_content: list[Any],
-    ) -> list[Any]:
-        """Apply PII masking to structured content parts using Presidio.
-
-        Args:
-            data: Message list with structured content
-            pii_result: PII guardrail result containing detected entities
-            user_idx: Index of the user message to modify
-            current_content: The structured content list (already extracted)
-
-        Returns:
-            Modified messages with PII masking applied to each text part
-        """
-        from .checks.text.pii import PIIConfig, PIIEntity, _detect_pii, _mask_pii
-
-        detected = pii_result.info.get("detected_entities", {})
-        if not detected:
-            return data
-
-        def _mask_text(text: str) -> str:
-            """Use the main masking pipeline so each encoded span is replaced once."""
-            if not text:
-                return text
-            config = PIIConfig(
-                entities=[PIIEntity(entity_type) for entity_type in detected],
-                detect_encoded_pii=pii_result.info.get("detect_encoded_pii", False),
-            )
-            detection = _detect_pii(text, config)
-            masked, _ = _mask_pii(text, detection, config)
-            return masked
-
-        # Mask each text part
-        modified_content = []
-        for part in current_content:
-            if isinstance(part, dict):
-                part_text = part.get("text")
-                if part.get("type") in _TEXT_CONTENT_TYPES and isinstance(part_text, str) and part_text:
-                    modified_content.append({**part, "text": _mask_text(part_text)})
-                else:
-                    modified_content.append(part)
-            else:
-                # Handle object-based content parts
-                if hasattr(part, "type") and hasattr(part, "text") and part.type in _TEXT_CONTENT_TYPES and isinstance(part.text, str) and part.text:
-                    try:
-                        part.text = _mask_text(part.text)
-                    except Exception:
-                        pass
-                    modified_content.append(part)
-                else:
-                    # Preserve non-dict, non-object parts (e.g., raw strings)
-                    modified_content.append(part)
-
-        return self._update_message_content(data, user_idx, modified_content)
 
     def _instantiate_all_guardrails(self) -> dict[str, list[Any]]:
         """Instantiate guardrails for all stages."""

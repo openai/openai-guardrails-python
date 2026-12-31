@@ -18,6 +18,7 @@ from typing import Any, cast
 import openai
 import pytest
 import pytest_asyncio
+import tldextract
 from agents import OutputGuardrailTripwireTriggered, RunConfig, Runner
 from agents.models.openai_responses import OpenAIResponsesModel
 from openai.types.chat import ChatCompletionMessage
@@ -40,6 +41,8 @@ def forbid_network(monkeypatch: pytest.MonkeyPatch) -> None:
     def denied(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("Real SDK contract tests must not open network connections")
 
+    # Presidio validates email domains. Use the bundled suffixes even on a cold cache.
+    monkeypatch.setattr(tldextract, "extract", tldextract.TLDExtract(cache_dir=None, suffix_list_urls=()))
     monkeypatch.setattr(socket.socket, "connect", denied)
     monkeypatch.setattr(socket.socket, "connect_ex", denied)
     monkeypatch.setattr(socket, "create_connection", denied)
@@ -594,3 +597,111 @@ async def test_provider_error_is_preserved(client_case: Any, api: str) -> None:
         await invoke(make(), asynchronous, api, extra_headers={"x-contract-error": "yes"})
     assert exc.value.status_code == 429
     assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_case", CLIENTS, indirect=True)
+@pytest.mark.parametrize("chat,structured,reverse", [(False, False, False), (True, False, True), (True, True, False), (False, True, True)])
+async def test_preflight_composes_pii_masks(client_case: Any, chat: bool, structured: bool, reverse: bool) -> None:
+    """Every PII check contributes to the actual SDK payload in either order."""
+    make, requests, asynchronous, _ = client_case
+    rules = [
+        {"name": "Contains PII", "config": {"entities": ["IN_PAN", "CVV"]}},
+        {"name": "Contains PII", "config": {"entities": ["EMAIL_ADDRESS"], "detect_encoded_pii": True}},
+    ]
+    if reverse:
+        rules.reverse()
+    client = make({"version": 1, "pre_flight": {"version": 1, "guardrails": rules}})
+    encoded_pan = b"ABCPD1234F".hex()
+    parts = ["ABCPD1234F user@example.com", f"user%40example.com {encoded_pan}"]
+    expected = ["<IN_PAN> <EMAIL_ADDRESS>", f"<EMAIL_ADDRESS_ENCODED> {encoded_pan}"]
+    kind = "text" if chat else "input_text"
+
+    def payload(values: list[str]) -> Any:
+        content = [{"type": kind, "text": v} for v in values] if structured else " ".join(values)
+        return [{"role": "user", "content": content}] if chat or structured else content
+
+    field = "messages" if chat else "input"
+    create = client.chat.completions.create if chat else client.responses.create
+    result = await call(create, asynchronous, model="test-model", **{field: payload(parts)})
+    assert json.loads(requests[0].content)[field] == payload(expected)
+    assert [set(r.info["detected_entities"]) for r in result.guardrail_results.preflight] == [
+        {"EMAIL_ADDRESS"} if reverse else {"IN_PAN"},
+        {"IN_PAN"} if reverse else {"EMAIL_ADDRESS"},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_case", [(True, False)], indirect=True)
+@pytest.mark.parametrize(
+    ("config", "text", "expected"),
+    [
+        ({"entities": ["IN_PAN", "EMAIL_ADDRESS"]}, "ABCPD1234F user@example.com", "<IN_PAN> <EMAIL_ADDRESS>"),
+        ({"entities": ["IN_PAN"], "detect_encoded_pii": True}, "code%20ABCPD1234F%20today", "code%20<IN_PAN>%20today"),
+        ({"entities": ["IN_VEHICLE_REGISTRATION"], "detect_encoded_pii": True}, "plate%20ABC1234", "plate%20<IN_VEHICLE_REGISTRATION>"),
+        ({"entities": ["IN_VEHICLE_REGISTRATION"], "detect_encoded_pii": True}, "plate QUJDMTIzNA==", "plate <IN_VEHICLE_REGISTRATION_ENCODED>"),
+        ({"entities": ["IN_VEHICLE_REGISTRATION"], "detect_encoded_pii": True}, b"1CD12".hex(), "<IN_VEHICLE_REGISTRATION_ENCODED>"),
+        ({"entities": ["IT_DRIVER_LICENSE"]}, "ID: U1B123456C", "ID: <IT_DRIVER_LICENSE>"),
+        ({"entities": ["IN_AADHAAR"], "detect_encoded_pii": True}, "2345%206789%200124", "<IN_AADHAAR_ENCODED>"),
+        ({"entities": ["CVV"], "detect_encoded_pii": True}, "100%" + b"cvv=533 card".hex(), "100%<CVV_ENCODED>"),
+        ({"entities": ["CVV"], "detect_encoded_pii": True}, "100%20" + b"cvv=533 card".hex(), "100%20<CVV_ENCODED>"),
+        ({"entities": ["EMAIL_ADDRESS"], "detect_encoded_pii": True}, "user%" + b"40example.com".hex(), "<EMAIL_ADDRESS_ENCODED>"),
+        ({"entities": ["EMAIL_ADDRESS"], "detect_encoded_pii": True}, "%cDBAZXhhbXBsZS5jb20=", "%<EMAIL_ADDRESS_ENCODED>"),
+        ({"entities": ["EMAIL_ADDRESS"], "detect_encoded_pii": True}, "6162636420%40" + b"exampleemail.com".hex(), "<EMAIL_ADDRESS_ENCODED>"),
+        ({"entities": ["EMAIL_ADDRESS"], "detect_encoded_pii": True}, "QUJDREVGR0gg%40example.com", "<EMAIL_ADDRESS_ENCODED>"),
+        ({"entities": ["CREDIT_CARD"], "detect_encoded_pii": True}, "4%3111111111111111", "<CREDIT_CARD_ENCODED>"),
+        ({"detect_encoded_pii": True}, b"00008USD user@example.com".hex(), None),
+    ],
+)
+async def test_preflight_pii_redacts_complete_request_values(client_case: Any, config: dict[str, Any], text: str, expected: str | None) -> None:
+    """Check requests after SDK serialization, including overlapping default recognizers."""
+    make, requests, asynchronous, _ = client_case
+    client = make({"version": 1, "pre_flight": {"version": 1, "guardrails": [{"name": "Contains PII", "config": config}]}})
+    await call(client.responses.create, asynchronous, model="test-model", input=text)
+    sent = json.loads(requests[0].content)["input"]
+    if expected is None:
+        assert sent.startswith("<") and sent.endswith("_ENCODED>")
+        assert b"user@example.com".hex() not in sent
+    else:
+        assert sent == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_case", [(True, False)], indirect=True)
+async def test_preflight_pii_preserves_matches_split_across_parts(client_case: Any) -> None:
+    """A check on the joined message must protect both source parts."""
+    make, requests, asynchronous, _ = client_case
+    rule = {"name": "Contains PII", "config": {"entities": ["IN_AADHAAR"]}}
+    client = make({"version": 1, "pre_flight": {"version": 1, "guardrails": [rule]}})
+    parts = [{"type": "input_text", "text": text} for text in ["", "  ID ２３４５", "6789 0124 end"]]
+    messages = [{"role": "user", "content": parts}]
+    await call(client.responses.create, asynchronous, model="test-model", input=messages)
+    sent = json.loads(requests[0].content)["input"][0]["content"]
+    assert [part["text"] for part in sent] == ["", "  ID <IN_AADHAAR>", "<IN_AADHAAR> end"]
+    assert parts[2]["text"] == "6789 0124 end"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_case", [(True, False)], indirect=True)
+async def test_preflight_pii_preserves_card_detected_only_within_part(client_case: Any) -> None:
+    """An invalid candidate spanning a boundary must not hide a valid card in the next part."""
+    make, requests, asynchronous, _ = client_case
+    rule = {"name": "Contains PII", "config": {"entities": ["CREDIT_CARD"]}}
+    client = make({"version": 1, "pre_flight": {"version": 1, "guardrails": [rule]}})
+    parts = [{"type": "input_text", "text": text} for text in ["4111 1111 1111 1111 code 4000", "4242 4242 4242 4242"]]
+    await call(client.responses.create, asynchronous, model="test-model", input=[{"role": "user", "content": parts}])
+    sent = json.loads(requests[0].content)["input"][0]["content"]
+    assert [part["text"] for part in sent] == ["<CREDIT_CARD> code 4000", "<CREDIT_CARD>"]
+    assert parts[1]["text"] == "4242 4242 4242 4242"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_case", [(True, False)], indirect=True)
+async def test_preflight_pii_blocks_cvv_despite_malformed_decoded_card(client_case: Any) -> None:
+    """A failed checksum must not disable a separate block before the provider call."""
+    make, requests, asynchronous, _ = client_case
+    rule = {"name": "Contains PII", "config": {"detect_encoded_pii": True, "block": True}}
+    client = make({"version": 1, "pre_flight": {"version": 1, "guardrails": [rule]}})
+    with pytest.raises(guardrails.GuardrailTripwireTriggered):
+        await call(client.responses.create, asynchronous, model="test-model", input="cvv=533 4111 1111 1111 313131f090b580")
+    assert not requests

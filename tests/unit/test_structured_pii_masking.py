@@ -90,30 +90,31 @@ def test_percent_escape_decoding_work_is_bounded(count: int) -> None:
 
 def test_mixed_encoded_spans_preserve_unicode_and_unrelated_content() -> None:
     """Decoded offsets remain correct across Unicode, hex, Base64 and partial URLs."""
-    from guardrails.checks.text.pii import _build_decoded_text
+    from guardrails.checks.text.pii import _decoded_views
 
     note = base64.b64encode(b"example document").decode()
     email = b"jane@example.com".hex()
     nested = base64.b64encode(b"joe%40example.com").decode()
     text = f"Snowman: %E2%98%83; {note}; {email}; {nested}; jane%40example.com."
-    decoded, candidates = _build_decoded_text(text)
-
+    expanded = "Snowman: %E2%98%83; example document; jane@example.com; joe%40example.com; jane%40example.com."
+    decoded, binary, escapes = next(_decoded_views(text))
     assert decoded == "Snowman: ☃; example document; jane@example.com; joe@example.com; jane@example.com."
-    assert [decoded[c.decoded_start : c.decoded_end] for c in candidates] == [
-        "☃",
-        "example document",
-        "jane@example.com",
-        "joe@example.com",
-        "@",
-    ]
+    assert [expanded[c.decoded_start : c.decoded_end] for c in binary] == ["example document", "jane@example.com", "joe%40example.com"]
+    assert [decoded[c.decoded_start : c.decoded_end] for c in escapes] == ["☃", "@", "@"]
 
 
 @pytest.mark.parametrize("text", ["☃ %E2%98%83 end", "%F0%9F%92%A9", "%E2%98text", "%FF%C3%A9", "%4x%41%", "%ED%A0%80"])
 def test_url_offsets_match_standard_library_prefix_decoding(text: str) -> None:
-    """Offsets retain unquote semantics even inside percent and UTF-8 sequences."""
-    from guardrails.checks.text.pii import _url_decoded_offsets
+    """Each decoded prefix and its source boundaries follow unquote, even for incomplete escapes."""
+    from guardrails.checks.text.pii import _decoded_views
 
-    assert _url_decoded_offsets(text) == [len(urllib.parse.unquote(text[:end])) for end in range(len(text) + 1)]
+    for end in range(len(text) + 1):
+        prefix = text[:end]
+        decoded, _, candidates = next(_decoded_views(prefix), (prefix, [], []))
+        assert decoded == urllib.parse.unquote(prefix)
+        for candidate in candidates:
+            assert decoded[: candidate.decoded_start] == urllib.parse.unquote(prefix[: candidate.start])
+            assert decoded[: candidate.decoded_end] == urllib.parse.unquote(prefix[: candidate.end])
 
 
 @pytest.mark.asyncio
